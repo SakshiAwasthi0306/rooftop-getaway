@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#130e2e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Rooftop Getaway</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@400;600;700&family=Big+Shoulders+Stencil+Display:wght@800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="stage">
+    <canvas id="game" aria-label="Rooftop Getaway game"></canvas>
+    <button id="pauseBtn" class="icon-btn hidden" aria-label="Pause">II</button>
+
+    <!-- Home: title screen over a live chase -->
+    <div id="menu" class="overlay home">
+      <h1 class="logo" aria-label="Rooftop Getaway"><span>Rooftop</span><span>Getaway</span></h1>
+
+      <div class="audio" role="group" aria-label="Sound">
+        <button class="tog" data-toggle="music" aria-pressed="true"><span class="ico" aria-hidden="true">♫</span>Music</button>
+        <button class="tog" data-toggle="sfx" aria-pressed="true"><span class="ico" aria-hidden="true">✦</span>Effects</button>
+        <button class="tog" data-toggle="voice" aria-pressed="true"><span class="ico" aria-hidden="true">◉</span>Voice</button>
+      </div>
+
+      <section class="home-main">
+        <p class="pitch">You grabbed the cash. Reach the helicopter before the Hunter catches you. He learns how you run.</p>
+        <div class="cta">
+          <button class="btn go" data-action="solo">Start the getaway</button>
+          <button class="btn ghost" data-action="howto">How to play</button>
+        </div>
+        <p class="best">Best score <b id="bestScore">0</b></p>
+      </section>
+
+      <ul class="keys" aria-label="Controls">
+        <li><kbd>↑</kbd><span class="g">Tap right</span> Jump</li>
+        <li><kbd>↓</kbd><span class="g">Tap left</span> Slide</li>
+        <li><kbd>→</kbd><span class="g">Swipe right</span> Dash</li>
+        <li><kbd>←</kbd><span class="g">Swipe left</span> Brake</li>
+      </ul>
+
+      <section class="board" aria-labelledby="boardTitle">
+        <h2 id="boardTitle">Pick your rooftop</h2>
+        <div class="levels" role="radiogroup" aria-labelledby="boardTitle">
+          <button class="lvl" data-level="0" role="radio"><span class="sky" data-sky="0"></span><span class="info"><b>Market Rooftops</b><span class="pace" data-pace="1"><i></i><i></i><i></i></span><small>Slow, short gaps</small></span></button>
+          <button class="lvl" data-level="1" role="radio"><span class="sky" data-sky="1"></span><span class="info"><b>Business Bay</b><span class="pace" data-pace="2"><i></i><i></i><i></i></span><small>Faster, wider gaps</small></span></button>
+          <button class="lvl" data-level="2" role="radio"><span class="sky" data-sky="2"></span><span class="info"><b>Skyline Heights</b><span class="pace" data-pace="3"><i></i><i></i><i></i></span><small>Fastest Hunter</small></span></button>
+        </div>
+      </section>
+
+      <div class="ticker" aria-live="off"><span class="on-air">Hunter radio</span><span id="tickerText"></span></div>
+    </div>
+
+    <!-- Full instructions -->
+    <div id="howtoSheet" class="overlay hidden">
+      <div class="card wide howto-sheet">
+        <h2>How to play</h2>
+        <div class="howto-grid">
+          <ul class="controls">
+            <li><kbd>↑</kbd><span><b>Jump</b> over crates, barriers and gaps. On a phone, tap the right side.</span></li>
+            <li><kbd>↓</kbd><span><b>Slide</b> under neon signs. Tap the left side or swipe down.</span></li>
+            <li><kbd>→</kbd><span><b>Dash</b> to pull away from the Hunter. Swipe right. Uses one charge.</span></li>
+            <li><kbd>←</kbd><span><b>Brake</b> to time a tricky jump. Swipe left, or hold ← on a keyboard. The Hunter gains on you.</span></li>
+          </ul>
+          <ul class="rules">
+            <li><b>Goal:</b> reach the helicopter at the end of the level.</li>
+            <li><b>Lives:</b> 3. Falling or getting grabbed costs one, and you restart from the last checkpoint.</li>
+            <li><b>Streaks:</b> clear 3 obstacles in a row to earn a dash charge (up to 3). Jump or slide late but safe for a Perfect.</li>
+            <li><b>Combo:</b> clean clears, perfects, flips, close calls and cash build a combo up to x5 that multiplies your style points. Getting hit breaks it.</li>
+            <li><b>Big moments:</b> big gaps slow time for a hero leap (flips count double). Jump near the edge to grab a zipline. When the Hunter is about to grab you, time slows: tap, or press any key, to kick him back.</li>
+            <li><b>Parkour:</b> you vault crates, dive over barriers, climb ledges you jump short of, and roll out of big drops on your own. Tap jump again in mid-air to flip (+25), or twice for a double flip (+75). Finish the spin before you land or you stumble.</li>
+            <li><b>Score:</b> 1 per metre, 50 per cash bag, 500 for escaping, 100 for each life left, plus a time bonus that drops every second.</li>
+            <li><b>Levels:</b> clear one to unlock the next. Replay any unlocked level to beat your best.</li>
+            <li><b>The AI Hunter:</b> after each section he studies your mistakes, picks the next rooftops to test them, sets his speed and radios you a taunt. Your driver radios a tip.</li>
+          </ul>
+        </div>
+        <button class="btn go" data-action="closeHowto">Got it</button>
+      </div>
+    </div>
+
+    <!-- Level briefing -->
+    <div id="intro" class="overlay hidden">
+      <div class="card brief">
+        <p class="level-no" id="introKicker">Level 1 of 3</p>
+        <h2 class="level-name" id="introTitle">Market Rooftops</h2>
+        <div class="radio">
+          <div class="radio-head"><span>Hunter radio</span><span id="introSource" class="badge">connecting</span></div>
+          <p id="introTaunt" class="taunt">The Hunter is studying how you run…</p>
+          <p id="introMemory" class="memory"></p>
+          <p id="introTip" class="memory tip"></p>
+        </div>
+        <button id="startBtn" class="btn go" disabled>Run</button>
+      </div>
+    </div>
+
+    <!-- Pause + AI brain log -->
+    <div id="pause" class="overlay hidden">
+      <div class="card wide">
+        <div class="pause-head">
+          <h2>Paused</h2>
+          <div class="row">
+            <button class="btn go" data-action="resume">Resume</button>
+            <button class="btn" data-action="restart">Restart level</button>
+            <button class="btn" data-action="menu">Main menu</button>
+          </div>
+          <div class="audio inline" role="group" aria-label="Sound">
+            <button class="tog" data-toggle="music" aria-pressed="true"><span class="ico" aria-hidden="true">♫</span>Music</button>
+            <button class="tog" data-toggle="sfx" aria-pressed="true"><span class="ico" aria-hidden="true">✦</span>Effects</button>
+            <button class="tog" data-toggle="voice" aria-pressed="true"><span class="ico" aria-hidden="true">◉</span>Voice</button>
+          </div>
+        </div>
+        <h3>What the Hunter's AI decided</h3>
+        <div id="brainLog" class="brain"></div>
+      </div>
+    </div>
+
+    <!-- Results -->
+    <div id="result" class="overlay hidden">
+      <div class="card result">
+        <p class="level-no" id="resultKicker"></p>
+        <h2 class="level-name" id="resultTitle"></h2>
+        <div id="resultBody" class="result-body"></div>
+        <div class="row" id="resultButtons"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="rotate" class="rotate">
+    <div>
+      <div class="phone">📱↻</div>
+      <p>Turn your phone sideways to play.</p>
+      <button class="btn" id="rotateOk">Play anyway</button>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

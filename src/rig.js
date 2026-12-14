@@ -1,0 +1,391 @@
+// Procedural character animation.
+// Each frame the body is rebuilt from what the character is doing (running, jumping, vaulting...).
+// Feet and hands are placed with two-bone inverse kinematics, so a planted foot stays on the roof
+// while the body moves over it, and hands really touch the crate, the ledge or the cable.
+// Coordinates are local to the character: origin at the feet reference point, +x forward, y down.
+
+const THIGH = 18, SHIN = 18, UPPER = 12.5, FORE = 12, TORSO = 24, NECK = 3.5, HEAD_R = 7.5, FOOT = 6.5, ANKLE = 2.5;
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (t) => t * t * (3 - 2 * t);
+const lerp2 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+
+// Two-bone IK. bend +1 puts the middle joint on the forward/up side of the line from root to target.
+function ik(a, t, l1, l2, bend) {
+  let dx = t[0] - a[0], dy = t[1] - a[1];
+  let d = Math.hypot(dx, dy);
+  const max = (l1 + l2) * 0.999, min = Math.abs(l1 - l2) + 1;
+  if (d > max) { dx *= max / d; dy *= max / d; d = max; }
+  if (d < min) { if (d < 1e-4) { dx = 0; dy = min; } else { dx *= min / d; dy *= min / d; } d = min; }
+  const ux = dx / d, uy = dy / d;
+  const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  return [[a[0] + ux * along + uy * h * bend, a[1] + uy * along - ux * h * bend], [a[0] + dx, a[1] + dy]];
+}
+
+// ---------------------------------------------------------------- parameter poses
+// A "param pose": hip placement, torso lean, ankle targets (relative to the hip), arm angles,
+// optional hand plants (absolute local points). Param poses blend cleanly; IK runs once at the end.
+const P = (hipH, lean, head, ank, arms, extra = {}) => ({ hipX: 0, hipH, lean, head, ank, arms, ...extra });
+
+function lerpP(A, B, t) {
+  if (t <= 0) return A;
+  if (t >= 1) return B;
+  const plant = [0, 1].map((i) => {
+    const a = A.plant?.[i], b = B.plant?.[i];
+    if (!a && !b) return null;
+    const pa = a || { x: b.x, y: b.y, w: 0 }, pb = b || { x: a.x, y: a.y, w: 0 };
+    return { x: lerp(pa.x, pb.x, t), y: lerp(pa.y, pb.y, t), w: lerp(pa.w, pb.w, t) };
+  });
+  return {
+    hipX: lerp(A.hipX || 0, B.hipX || 0, t), hipH: lerp(A.hipH, B.hipH, t), lean: lerp(A.lean, B.lean, t), head: lerp(A.head, B.head, t),
+    ank: [lerp2(A.ank[0], B.ank[0], t), lerp2(A.ank[1], B.ank[1], t)],
+    arms: [lerp2(A.arms[0], B.arms[0], t), lerp2(A.arms[1], B.arms[1], t)],
+    toe: t < 0.5 ? A.toe : B.toe, plant,
+  };
+}
+
+function build(p) {
+  const hip = [p.hipX || 0, -p.hipH];
+  const chest = [hip[0] + TORSO * Math.sin(p.lean), hip[1] - TORSO * Math.cos(p.lean)];
+  const ha = p.lean + (p.head || 0);
+  const neck = [chest[0] + NECK * Math.sin(ha), chest[1] - NECK * Math.cos(ha)];
+  const head = [chest[0] + (NECK + HEAD_R) * Math.sin(ha), chest[1] - (NECK + HEAD_R) * Math.cos(ha)];
+  const knee = [], ankle = [], toe = [], elbow = [], hand = [];
+  for (let i = 0; i < 2; i++) {
+    const [k, a] = ik(hip, [hip[0] + p.ank[i][0], hip[1] + p.ank[i][1]], THIGH, SHIN, 1);
+    knee.push(k); ankle.push(a);
+    let fd = p.toe?.[i];
+    if (!fd) { // toes point down the line of the shin, turned forward (a relaxed, pointed foot)
+      const sx = (a[0] - k[0]) / SHIN, sy = (a[1] - k[1]) / SHIN, c = Math.cos(-1.2), s = Math.sin(-1.2);
+      fd = [sx * c - sy * s, sx * s + sy * c];
+    }
+    toe.push([a[0] + fd[0] * FOOT, a[1] + fd[1] * FOOT]);
+    const [th, e] = p.arms[i];
+    let ht = [chest[0] + UPPER * Math.sin(th) + FORE * Math.sin(th + e), chest[1] + UPPER * Math.cos(th) + FORE * Math.cos(th + e)];
+    const pl = p.plant?.[i];
+    if (pl && pl.w > 0) ht = lerp2(ht, [pl.x, pl.y], clamp(pl.w, 0, 1));
+    const [el, hd] = ik(chest, ht, UPPER, FORE, -1);
+    elbow.push(el); hand.push(hd);
+  }
+  return { hip, chest, neck, head, knee, ankle, toe, elbow, hand };
+}
+
+// Forward kinematics from an angle pose (figure.js POSES), used for the scripted finale moments.
+function buildFK(Pa) {
+  const hip = [0, -Pa.hipY];
+  const chest = [TORSO * Math.sin(Pa.lean), hip[1] - TORSO * Math.cos(Pa.lean)];
+  const ha = Pa.lean + Pa.head;
+  const neck = [chest[0] + NECK * Math.sin(ha), chest[1] - NECK * Math.cos(ha)];
+  const head = [chest[0] + (NECK + HEAD_R) * Math.sin(ha), chest[1] - (NECK + HEAD_R) * Math.cos(ha)];
+  const knee = [], ankle = [], toe = [], elbow = [], hand = [];
+  for (let i = 0; i < 2; i++) {
+    const [t, k] = Pa.legs[i];
+    const kn = [hip[0] + THIGH * Math.sin(t), hip[1] + THIGH * Math.cos(t)];
+    const an = [kn[0] + SHIN * Math.sin(t + k), kn[1] + SHIN * Math.cos(t + k)];
+    const sx = Math.sin(t + k), sy = Math.cos(t + k), c = Math.cos(-1.2), sn = Math.sin(-1.2);
+    knee.push(kn); ankle.push(an); toe.push([an[0] + FOOT * (sx * c - sy * sn), an[1] + FOOT * (sx * sn + sy * c)]);
+    const [u, e] = Pa.arms[i];
+    const el = [chest[0] + UPPER * Math.sin(u), chest[1] + UPPER * Math.cos(u)];
+    elbow.push(el); hand.push([el[0] + FORE * Math.sin(u + e), el[1] + FORE * Math.cos(u + e)]);
+  }
+  return { hip, chest, neck, head, knee, ankle, toe, elbow, hand };
+}
+
+const KEYS = ['hip', 'chest', 'neck', 'head'];
+const PAIRS = ['knee', 'ankle', 'toe', 'elbow', 'hand'];
+export function cloneL(L) {
+  const o = {};
+  for (const k of KEYS) o[k] = [...L[k]];
+  for (const k of PAIRS) o[k] = [[...L[k][0]], [...L[k][1]]];
+  return o;
+}
+function mixL(A, B, t) {
+  const o = {};
+  for (const k of KEYS) o[k] = lerp2(A[k], B[k], t);
+  for (const k of PAIRS) o[k] = [lerp2(A[k][0], B[k][0], t), lerp2(A[k][1], B[k][1], t)];
+  return o;
+}
+function rotateL(L, rot, pv) {
+  if (!rot) return L;
+  const c = Math.cos(rot), s = Math.sin(rot);
+  const R = (p) => { const x = p[0] - pv[0], y = p[1] - pv[1]; return [pv[0] + x * c - y * s, pv[1] + x * s + y * c]; };
+  const o = {};
+  for (const k of KEYS) o[k] = R(L[k]);
+  for (const k of PAIRS) o[k] = [R(L[k][0]), R(L[k][1])];
+  return o;
+}
+
+// ---------------------------------------------------------------- key poses
+const AIR = {
+  take: P(32, 0.32, -0.15, [[12, 18], [-17, 30]], [[2.0, 0.6], [-0.6, 0.6]]),
+  rise: P(32, 0.25, -0.12, [[13, 17], [-12, 27]], [[2.4, 0.5], [1.5, 0.7]]),
+  tuck: P(32, 0.2, 0, [[11, 17], [3, 21]], [[1.9, 0.7], [1.1, 0.9]]),
+  prep: P(32, 0.3, 0.05, [[13, 32], [1, 33.5]], [[1.25, 0.8], [0.75, 0.9]]),
+};
+const TUCK = P(30, 0.55, 0.4, [[9, 12], [5, 15]], [[1.45, 1.35], [1.25, 1.45]]);
+const ROLL_BALL = P(15, 1.0, 0.6, [[8, 9], [4, 12]], [[1.6, 1.25], [1.4, 1.35]]);
+const ROLL_IN = P(22, 0.65, 0.1, [[10, 20], [0, 22]], [[1.3, 0.5], [1.0, 0.6]]);
+const KICK = P(29, 0.75, -0.6, [[-33, -2], [3, 29]], [[1.5, 0.6], [-0.3, 0.5]]);
+const BRAKE = P(27, -0.35, 0.15, [[16, 24.5], [3, 24.5]], [[1.5, 0.7], [0.7, 0.9]], { toe: [[0.92, 0.38], [0.92, 0.38]] });
+
+const BLEND = { run: 0.12, air: 0.07, flip: 0.05, roll: 0.06, slide: 0.09, climb: 0.08, zip: 0.09, kick: 0.07, brake: 0.12, pose: 0.16 };
+
+export class Rig {
+  constructor() {
+    this.phase = Math.random(); this.speed = 0; this.lastX = null; this.t = 0;
+    this.hipOff = 0; this.hipV = 0; this.runLean = 0.25;
+    this.mode = null; this.fromL = null; this.blendT = 1; this.blendDur = 0.1;
+    this.L = null; this.x = 0; this.y = 0; this.facing = 1;
+  }
+
+  impact(v) { this.hipV += v; }   // landing: compress the legs
+
+  update(dt, s, x, y, facing = 1) {
+    this.t += dt;
+    if (this.lastX == null) this.lastX = x;
+    const dist = Math.min(Math.abs(x - this.lastX), 60);
+    this.lastX = x;
+    if (dt > 0) this.speed += (Math.min(dist / dt, 900) - this.speed) * (1 - Math.exp(-dt * 12));
+    this.hipV += (-460 * this.hipOff - 30 * this.hipV) * dt;
+    this.hipOff = clamp(this.hipOff + this.hipV * dt, -4, 15);
+
+    if (s.mode !== this.mode) {
+      if (this.L) { this.fromL = cloneL(this.L); this.blendT = 0; this.blendDur = BLEND[s.mode] ?? 0.1; }
+      this.mode = s.mode;
+    }
+    let L, rot = 0, pivot = null;
+    switch (s.mode) {
+      case 'run': L = build(this.run(dt, s, dist)); break;
+      case 'brake': L = build(BRAKE); break;
+      case 'air': L = build(this.air(s)); break;
+      case 'flip': {
+        const p = clamp(s.p, 0, 1);
+        const base = this.air(s);
+        const pp = lerpP(base, TUCK, Math.pow(Math.sin(Math.PI * p), 0.5));
+        L = build(pp);
+        rot = TAU * (p - Math.sin(TAU * p) / TAU);           // slow-fast-slow spin
+        pivot = [pp.hipX + 3, -pp.hipH - 9];                  // around the centre of mass
+        break;
+      }
+      case 'roll': {
+        const p = clamp(s.p, 0, 1);
+        L = build(lerpP(ROLL_IN, ROLL_BALL, Math.pow(Math.sin(Math.PI * Math.min(1, p * 1.15)), 0.35)));
+        rot = TAU * smooth(p); pivot = [2 + 8 * p, -14];
+        break;
+      }
+      case 'slide': L = build(P(10, -0.95, 0.55, [[30, 7], [3, 9]], [[-0.5, 0.2], [1.5, 0.5]], {
+        toe: [[0.95, -0.3], [1, 0]], plant: [{ x: -15, y: -1.5, w: 1 }, null] })); break;
+      case 'climb': L = build(this.climb(s)); break;
+      case 'zip': {
+        const cy = s.cableDy, sw = Math.sin(this.t * 5);
+        L = build(P(-(cy + 47), 0.05, -0.1, [[10 + 4 * sw, 31], [3 + 4 * Math.sin(this.t * 5 + 0.8), 33]], [[2.9, 0.05], [2.8, 0.1]], {
+          plant: [{ x: 3, y: cy, w: 1 }, { x: -3, y: cy + 1, w: 1 }] }));
+        break;
+      }
+      case 'kick': L = build(KICK); break;
+      case 'pose': {
+        L = buildFK(s.P);
+        rot = s.rot ?? s.P.rot ?? 0; pivot = L.hip;
+        break;
+      }
+      default: L = build(this.run(dt, s, dist));
+    }
+    if (rot) L = rotateL(L, rot, pivot);
+    if (s.mode === 'pose' && this.L && this.blendT >= this.blendDur) L = mixL(this.L, L, 1 - Math.exp(-dt * 16)); // scripted poses ease
+    if (this.fromL && this.blendT < this.blendDur) {
+      this.blendT += dt;
+      L = mixL(this.fromL, L, smooth(clamp(this.blendT / this.blendDur, 0, 1)));
+    }
+    this.L = L; this.x = x; this.y = y; this.facing = facing;
+  }
+
+  // Sprint gait. The cycle advances by distance travelled, so a planted foot moves back at exactly
+  // the running speed: it stays put on the roof. Short ground contact, heel kick, knee drive, hip bob.
+  run(dt, s, dist) {
+    const v = this.speed;
+    const k = clamp(v / 400, 0.2, 1.45), kk = Math.min(k, 1.1);
+    const step = clamp(0.2 * v, 30, 98);
+    this.phase = (this.phase + dist / (2 * step)) % 1;
+    const contact = 30 + 4 * Math.min(k, 1);
+    const beta = clamp(contact / (2 * step), 0.22, 0.48);
+    const f = contact * 0.45;
+    const bob = 0.8 + 1.8 * kk;
+    let hipH = 33 - 1.2 * kk - bob * (0.5 + 0.5 * Math.cos(TAU * 2 * (this.phase - beta / 2))) - this.hipOff;
+    if (s.landing) hipH -= 2;
+    const ank = [], toe = [], arms = [];
+    for (let i = 0; i < 2; i++) {
+      const p = (this.phase + i * 0.5) % 1;
+      let x, y, td = null;
+      if (p < beta) { // stance: planted
+        const u = p / beta;
+        x = f - contact * u;
+        const heel = u > 0.6 ? ((u - 0.6) / 0.4) * 3.5 : 0;
+        y = -ANKLE - heel;
+        td = [Math.sqrt(Math.max(0, FOOT * FOOT - (ANKLE + heel) ** 2)) / FOOT, (ANKLE + heel) / FOOT];
+      } else { // swing: heel kicks up behind, knee drives through, foot reaches forward to land
+        const u = (p - beta) / (1 - beta);
+        const xs = f - contact;
+        x = xs + (f - xs) * Math.pow(smooth(u), 1.3) - 7 * kk * Math.sin(Math.PI * u) * (1 - u);
+        y = -ANKLE - (6 + 18 * kk) * Math.sin(Math.PI * Math.pow(u, 0.7));
+      }
+      ank.push([x, y + hipH]);
+      toe.push(td);
+      const c = Math.cos(TAU * p);
+      const A = 0.45 + 0.5 * kk;
+      arms.push([0.25 - A * c, 1.1 + 0.55 * (0.5 - 0.5 * c)]);
+    }
+    let leanT = 0.1 + 0.2 * kk + (s.dash ? 0.22 : 0) + (s.landing ? 0.15 : 0);
+    if (s.brake) leanT = -0.22;
+    if (s.stumble) leanT = 0.75;
+    this.runLean += (leanT - this.runLean) * (1 - Math.exp(-dt * 9));
+    if (s.stumble) { arms[0] = [2.4, 0.5]; arms[1] = [-0.7, 0.3]; }
+    return { hipX: 0, hipH, lean: this.runLean, head: -this.runLean * 0.55, ank, arms, toe };
+  }
+
+  air(s) {
+    const tk = clamp(s.airT / 0.12, 0, 1);
+    const q = clamp((s.vy + 350) / 700, 0, 1);
+    const prep = clamp(1 - (s.tLand ?? 9) / 0.24, 0, 1);
+    let p = lerpP(lerpP(AIR.take, AIR.rise, tk), AIR.tuck, q);
+    if (s.kind === 'long' || s.kind === 'fall') { // keep running through the air / flail when falling
+      const fast = s.kind === 'fall';
+      const a = this.t * (fast ? 13 : 9);
+      p = { ...p, ank: [0, 1].map((i) => [3 + 13 * Math.cos(a + i * Math.PI), 26 - 8 * Math.sin(a + i * Math.PI)]),
+        arms: [0, 1].map((i) => fast ? [2.4 + 1.3 * Math.sin(this.t * 11 + i * Math.PI), 0.4] : [0.5 + 1.1 * Math.cos(a + (1 - i) * Math.PI), 1.0]) };
+    }
+    p = lerpP(p, AIR.prep, prep);
+    if (s.obs && s.kind === 'vault') p = this.vault(p, s.obs);
+    if (s.obs && s.kind === 'kong') p = this.kong(p, s.obs);
+    return p;
+  }
+
+  // Speed vault: legs swing over the crate, one hand planted on top, other arm up for balance.
+  vault(base, o) {
+    const u = clamp((0 - (o.x0 - 42)) / ((o.x1 + 30) - (o.x0 - 42)), 0, 1);
+    const w = Math.pow(Math.sin(Math.PI * u), 0.6);
+    const mid = (o.x0 + o.x1) / 2;
+    // hips sit just above the obstacle, legs swing through flat, straight arm pushes off the top
+    const V = P(clamp(2 - o.top, -22, 8), 0.62, -0.55, [[31, 2], [27, -3]], [[0.5, 0.1], [-2.3, 0.4]], {
+      plant: [{ x: mid - 3, y: o.top, w: clamp(1.4 - Math.abs(mid) / 26, 0, 1) }, null] });
+    return lerpP(base, V, w);
+  }
+
+  // Kong (dive) vault: dive forward, both hands on top, knees tucked through, then reach for the landing.
+  kong(base, o) {
+    const u = clamp((0 - (o.x0 - 62)) / ((o.x1 + 42) - (o.x0 - 62)), 0, 1);
+    const mid = (o.x0 + o.x1) / 2;
+    const pl = (w) => [{ x: mid + 2, y: o.top, w }, { x: mid - 3, y: o.top, w }];
+    const hh = clamp(8 - o.top, -14, 16);
+    const DIVE = P(hh + 4, 1.3, -0.9, [[-24, -6], [-20, 0]], [[1.85, 0.2], [1.75, 0.25]], { plant: pl(0) });
+    const PLANT = P(hh, 1.25, -0.85, [[12, 6], [8, 10]], [[1.2, 0.1], [1.1, 0.1]], { plant: pl(1) });
+    const EXIT = P(32, 0.35, 0, [[13, 30], [2, 32]], [[1.9, 0.5], [1.5, 0.6]], { plant: pl(0) });
+    const K = u < 0.45 ? lerpP(DIVE, PLANT, smooth(u / 0.45)) : lerpP(PLANT, EXIT, smooth((u - 0.45) / 0.55));
+    const w = u < 0.22 ? smooth(u / 0.22) : u > 0.88 ? smooth((1 - u) / 0.12) : 1;
+    return lerpP(base, K, w);
+  }
+
+  // Ledge climb: hands on the edge, feet scrambling up the wall, then a knee up onto the roof.
+  climb(s) {
+    const { wallX, ledgeY, k } = s;
+    const hipX = wallX - 13, hipH = 32;
+    const hip = [hipX, -hipH];
+    const sc = Math.sin(k * 26);
+    const wall = [[wallX - 3 - hip[0], -5 - 6 * sc - hip[1]], [wallX - 5 - hip[0], -11 + 6 * sc - hip[1]]];
+    const A = P(hipH, 0.3, -0.35, wall, [[3.0, 0.1], [2.9, 0.15]], { hipX,
+      plant: [{ x: wallX + 4, y: ledgeY, w: 1 }, { x: wallX + 9, y: ledgeY, w: 1 }] });
+    if (k < 0.55) return A;
+    const m = smooth((k - 0.55) / 0.45);
+    const hx2 = wallX + 1, hip2 = [hx2, -30];
+    const B = P(30, 0.55, -0.2, [[wallX + 7 - hip2[0], ledgeY - 2 - hip2[1]], [wallX - 4 - hip2[0], -2 - hip2[1]]], [[2.0, 0.6], [1.6, 0.6]], { hipX: hx2,
+      plant: [{ x: wallX + 6, y: ledgeY, w: 1 - m }, { x: wallX + 10, y: ledgeY, w: 1 - m }] });
+    return lerpP(A, B, m);
+  }
+}
+
+// ---------------------------------------------------------------- drawing
+export function drawRig(ctx, rig, camX, style) {
+  if (rig.L) drawJoints(ctx, rig.L, rig.x - camX, rig.y, rig.facing, style);
+}
+
+export function drawJoints(ctx, L, x, y, facing, style) {
+  const sc = style.scale || 1;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(facing * sc, sc);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (style.glow) { ctx.shadowColor = style.glow; ctx.shadowBlur = 9; }
+  const col = style.color, far = style.back || col;
+  const seg = (a, b, w, c) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); };
+  const dot = (p, r, c) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, TAU); ctx.fill(); };
+  const leg = (i, c) => { seg(L.hip, L.knee[i], 7.2, c); seg(L.knee[i], L.ankle[i], 5.6, c); seg(L.ankle[i], L.toe[i], 4.2, c); };
+  const arm = (i, c) => { seg(L.chest, L.elbow[i], 5.2, c); seg(L.elbow[i], L.hand[i], 4.3, c); dot(L.hand[i], 2.7, c); };
+
+  leg(1, far);
+  arm(1, far);
+  const ux0 = L.chest[0] - L.hip[0], uy0 = L.chest[1] - L.hip[1], ul = Math.hypot(ux0, uy0) || 1;
+  const ux = ux0 / ul, uy = uy0 / ul;
+  const back = [uy, -ux];
+  if (style.scarf) {
+    const t = style.time || 0;
+    ctx.strokeStyle = style.scarf;
+    let px = L.neck[0], py = L.neck[1];
+    for (let i = 1; i <= 7; i++) {
+      const nx = L.neck[0] - i * 4.4, ny = L.neck[1] + i * 1.0 + Math.sin(t * 15 - i * 0.95) * i * 0.7;
+      ctx.lineWidth = 5 - i * 0.5; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(nx, ny); ctx.stroke();
+      px = nx; py = ny;
+    }
+  }
+  if (style.bag) {
+    const bx = lerp(L.hip[0], L.chest[0], 0.62) + back[0] * 7.5, by = lerp(L.hip[1], L.chest[1], 0.62) + back[1] * 7.5;
+    ctx.fillStyle = '#f5c542'; ctx.beginPath(); ctx.ellipse(bx, by, 7.5, 9.5, Math.atan2(ux, -uy), 0, TAU); ctx.fill();
+    ctx.fillStyle = '#b88a1d'; ctx.beginPath(); ctx.arc(bx + ux * 9, by + uy * 9, 2, 0, TAU); ctx.fill();
+  }
+  // torso: a tapered shape, wider at the chest
+  const n = [-uy, ux];
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(L.hip[0] + n[0] * 4.3, L.hip[1] + n[1] * 4.3); ctx.lineTo(L.chest[0] + n[0] * 5.6, L.chest[1] + n[1] * 5.6);
+  ctx.lineTo(L.chest[0] - n[0] * 5.6, L.chest[1] - n[1] * 5.6); ctx.lineTo(L.hip[0] - n[0] * 4.3, L.hip[1] - n[1] * 4.3);
+  ctx.closePath(); ctx.fill();
+  dot(L.hip, 4.3, col); dot(L.chest, 5.6, col);
+  seg(L.chest, L.neck, 4.2, col);
+  dot(L.head, HEAD_R, col);
+  const ha = Math.atan2(L.head[0] - L.neck[0], -(L.head[1] - L.neck[1]));
+  if (style.hood) {
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#0d0a24aa'; ctx.beginPath();
+    ctx.arc(L.head[0] + 2.5 * Math.cos(ha), L.head[1] + 2.5 * Math.sin(ha), 4.2, -1.3 + ha, 1.3 + ha); ctx.fill();
+  }
+  if (style.cap) {
+    ctx.save(); ctx.translate(L.head[0], L.head[1]); ctx.rotate(ha);
+    ctx.fillStyle = '#20182f'; ctx.fillRect(-8.5, -9.5, 17, 5); ctx.fillRect(0, -7.5, 13, 3); ctx.restore();
+  }
+  leg(0, col);
+  if (style.gun) {
+    const h = L.hand[0], e = L.elbow[0];
+    ctx.save(); ctx.translate(h[0], h[1]); ctx.rotate(Math.atan2(h[1] - e[1], h[0] - e[0]) + (style.gun.spin || 0));
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#1b1c26'; ctx.fillRect(-2, -3.5, 17, 6); ctx.fillRect(-1, 0, 5, 9);
+    ctx.fillStyle = '#8a90a8'; ctx.fillRect(-2, -3.5, 17, 1.6);
+    ctx.restore();
+  }
+  arm(0, col);
+  if (style.torch) {
+    ctx.shadowBlur = 0;
+    const h = L.hand[0];
+    const g = ctx.createLinearGradient(h[0], h[1], h[0] + 260, h[1]);
+    g.addColorStop(0, 'rgba(255,240,160,0.3)'); g.addColorStop(1, 'rgba(255,240,160,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(h[0], h[1]); ctx.lineTo(h[0] + 260, h[1] - 55); ctx.lineTo(h[0] + 260, h[1] + 55); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// World position of the near hand and the direction it points (for the finale's muzzle).
+export function handWorld(rig) {
+  const h = rig.L.hand[0], e = rig.L.elbow[0];
+  const d = Math.hypot(h[0] - e[0], h[1] - e[1]) || 1;
+  return { x: rig.x + rig.facing * h[0], y: rig.y + h[1], dx: rig.facing * (h[0] - e[0]) / d, dy: (h[1] - e[1]) / d };
+}

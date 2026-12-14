@@ -1,0 +1,13 @@
+{
+  "name": "rooftop-getaway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A mobile rooftop-escape runner where an AI Hunter learns how you run.",
+  "scripts": {
+    "dev": "node dev-server.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

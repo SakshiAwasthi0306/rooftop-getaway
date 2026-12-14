@@ -1,0 +1,11 @@
+node_modules
+.env
+.env.local
+.env*.local
+.vercel
+.DS_Store
+
+# course briefs and local tool settings stay out of the repo
+*.pdf
+*.pptx
+.claude/
