@@ -1,8 +1,8 @@
 // Rooftop Getaway — game engine (plain canvas, no libraries).
-import { Sfx, Music, Voice, settings, setSetting, unlock } from './audio.js';
+import { Sfx, Music, Voice, Ambience, settings, setSetting, unlock } from './audio.js';
 import { POSES } from './figure.js';
 import { Rig, drawRig, drawJoints, cloneL, handWorld } from './rig.js';
-import { THEMES, drawSky, drawGaps, drawBuilding, drawObstacle, drawLoot, drawHelicopter, drawWeather, drawForeground, drawVignette } from './world.js';
+import { THEMES, drawSky, drawGaps, drawBuilding, drawObstacle, drawLoot, drawHelicopter, drawWeather, drawForeground, drawVignette, atmosphere, timeOfDay, drawLightGrade } from './world.js';
 import { retrieveChunks, sectionById } from '../shared/library.js';
 import { retrieveTips, situationsFrom } from '../shared/tips.js';
 import { repairChunk, maxGap, PHYS, OBSTACLE_TYPES } from '../shared/validate.js';
@@ -403,6 +403,7 @@ function startLevel(i) {
 function beginPlay() {
   hideAll();
   unlock();
+  G.tut = G.mode === 'solo' && G.levelIdx === 0 && !localStorage.getItem('rg_tut_done') ? { done: new Set(), active: null, n: 0 } : null;
   G.screen = 'countdown';
   G.countT = 3;
   Music.play('level', G.levelIdx);
@@ -623,11 +624,122 @@ function recordJump(r) {
   if (roof) for (const o of roof.obs) { const d = o.x - r.x; if (OBSTACLE_TYPES[o.type].kind === 'jump' && d > 20 && d < 70) r.perfectId = o.id; }
 }
 
+// ---------------------------------------------------------------- tutorial (first run of level 1)
+// The game freezes just before each move is needed and waits for the right input:
+// a lit tap zone with an arrow on phones, a key that pops up on laptops.
+const TUT_STEPS = {
+  jump:  { need: 'jump',  touch: 'Tap the right side to jump', keys: 'to jump over it', key: '↑', alt: 'Space' },
+  slide: { need: 'slide', touch: 'Tap the left side to slide', keys: 'to slide under the sign', key: '↓', alt: 'S' },
+  flip:  { need: 'jump',  touch: 'Tap again in the air to flip', keys: 'again in the air to flip', key: '↑', alt: 'Space' },
+  dash:  { need: 'dash',  touch: 'Swipe right to dash away', keys: 'to dash away from the Hunter', key: '→', alt: 'D' },
+};
+const TUT_ORDER = ['jump', 'slide', 'flip', 'dash'];
+G.inputMode = matchMedia('(pointer: coarse)').matches ? 'touch' : 'keys';
+
+function tutTrigger(r) {
+  const T = G.tut; if (!T || T.active || !r || G.screen !== 'play') return;
+  const C = G.course, roof = C.roofAt(r.x);
+  const open = (k) => !T.done.has(k);
+  if (r.onGround && roof && !r.climb && !r.zip) {
+    for (const o of roof.obs) {
+      const d = o.x - r.x, kind = OBSTACLE_TYPES[o.type].kind;
+      if (kind === 'jump' && open('jump') && d > 60 && d < 140) return tutStart('jump', o.x + o.w / 2, o.y1);
+      if (o.type === 'sign' && open('slide') && d > 50 && d < 120) return tutStart('slide', o.x + o.w / 2, o.y2);
+    }
+    const next = C.buildings[C.buildings.indexOf(roof) + 1], edge = roof.x + roof.w - r.x;
+    if (open('jump') && next && edge > 8 && edge < 34 && (next.x > roof.x + roof.w + 30 || next.top < roof.top - 4)) return tutStart('jump', roof.x + roof.w + 10, roof.top);
+    const clear = !roof.obs.some((o) => o.x - r.x > -20 && o.x - r.x < 320) && edge > 280;
+    if (open('dash') && T.done.has('jump') && T.done.has('slide') && T.done.has('flip') && clear) { if (r.charges < 1) r.charges = 1; return tutStart('dash', r.x + 120, r.y - 30); }
+  }
+  if (open('flip') && T.done.has('jump') && !r.onGround && !r.lowJump && !r.climb && !r.zip && r.flipT < 0 && r.vy < -450
+      && timeToLand(r.x, r.y, r.vy, Math.max(150, r.rig.speed)) > FLIP_T + 0.08) return tutStart('flip', r.x, r.y - 40);
+}
+function tutStart(step, x, y) { G.tut.active = { step, x, y, t: 0, wrong: 0 }; play('alert'); }
+function tutFinish(skipped) {
+  localStorage.setItem('rg_tut_done', '1');
+  const r = G.runners[0];
+  if (r && !skipped) { floatText(r.x + 60, r.y - 150, "You're ready. Run!", COLORS.sodium, true); play('perfect'); }
+  G.tut = null;
+}
+// returns true when the input was used up by the tutorial (wrong move while frozen)
+function tutInput(action) {
+  const T = G.tut; if (!T?.active) return false;
+  const st = TUT_STEPS[T.active.step];
+  if (action !== st.need) {
+    if (st.need === 'dash' && action === 'jump' && G.inputMode === 'touch') return true; // the touch that starts a swipe
+    T.active.wrong = 0.35; play('sloppy'); return true;
+  }
+  T.done.add(T.active.step); T.n++; T.active = null;
+  const r = G.runners[0]; floatText(r.x + 40, r.y - 120, 'Nice!', COLORS.cash, true); play('select');
+  if (TUT_ORDER.every((k) => T.done.has(k))) setTimeout(() => G.tut && tutFinish(false), 600);
+  return false;
+}
+
+function drawTutorial() {
+  const T = G.tut; if (!T?.active) return;
+  const a = T.active, st = TUT_STEPS[a.step], touch = G.inputMode === 'touch';
+  const r = G.runners[0], camX = r.x - G.camRX, t = G.time;
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,5,22,0.5)'; ctx.fillRect(0, 0, W, H);
+  // ring around what you are reacting to
+  const tx = a.x - camX, ty = a.y - (r.camY || 0), pr = 26 + 5 * Math.sin(t * 6);
+  ctx.strokeStyle = COLORS.sodium; ctx.lineWidth = 3; ctx.setLineDash([7, 6]); ctx.lineDashOffset = -t * 30;
+  ctx.beginPath(); ctx.arc(tx, ty, pr, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+  const shakeX = a.wrong > 0 ? Math.sin(a.wrong * 60) * 8 : 0;
+  ctx.translate(shakeX, 0);
+  // step counter and skip
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#0c0820dd'; roundRect(W / 2 - 110, 56, 220, 30, 15); ctx.fill();
+  ctx.fillStyle = '#e9e3ff'; ctx.font = `700 14px ${FONT}`;
+  ctx.fillText(`Tutorial ${T.n + 1} of ${TUT_ORDER.length}   ·   ${touch ? 'Skip ✕' : 'Esc to skip'}`, W / 2, 71);
+  if (touch) {
+    const right = st.need !== 'slide', x0 = right ? W * 0.33 : 0, x1 = right ? W : W * 0.33;
+    ctx.fillStyle = 'rgba(139,233,255,0.12)'; ctx.fillRect(x0, 96, x1 - x0, H - 150);
+    ctx.strokeStyle = 'rgba(139,233,255,0.7)'; ctx.lineWidth = 2; ctx.setLineDash([10, 8]); ctx.strokeRect(x0 + 4, 100, x1 - x0 - 8, H - 158); ctx.setLineDash([]);
+    const cx = (x0 + x1) / 2 + (st.need === 'dash' ? -60 : 0), cy = H * 0.56;
+    // arrow: up for jump/flip, down for slide, right for dash
+    const dir = st.need === 'slide' ? [0, 1] : st.need === 'dash' ? [1, 0] : [0, -1];
+    const bob = (Math.sin(t * 7) * 0.5 + 0.5) * 18;
+    ctx.save(); ctx.translate(cx + dir[0] * (bob + 70) + (st.need === 'dash' ? 0 : 0), cy - 70 + dir[1] * bob + (dir[1] === 0 ? 70 : 0));
+    ctx.rotate(Math.atan2(dir[1], dir[0]) + Math.PI / 2);
+    ctx.fillStyle = COLORS.sodium; ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, -46); ctx.lineTo(34, -6); ctx.lineTo(13, -6); ctx.lineTo(13, 40); ctx.lineTo(-13, 40); ctx.lineTo(-13, -6); ctx.lineTo(-34, -6); ctx.closePath();
+    ctx.stroke(); ctx.fill(); ctx.restore();
+    // finger: taps (ripple) or swipes right
+    const swipe = st.need === 'dash' ? ((t * 0.9) % 1) * 150 : 0;
+    const fx = cx + swipe, fy = cy + 70, ph = (t * 1.6) % 1;
+    if (st.need !== 'dash') { ctx.strokeStyle = `rgba(255,255,255,${1 - ph})`; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(fx, fy, 14 + ph * 30, 0, Math.PI * 2); ctx.stroke(); }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(fx, fy, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#f0c9a8'; ctx.beginPath(); ctx.ellipse(fx + 4, fy + 22, 9, 16, -0.2, 0, Math.PI * 2); ctx.fill();
+    ctx.font = `800 24px ${FONT}`; ctx.lineWidth = 5; ctx.strokeStyle = COLORS.ink; ctx.fillStyle = '#fff';
+    ctx.strokeText(st.touch, W / 2, H - 70); ctx.fillText(st.touch, W / 2, H - 70);
+  } else {
+    // a keycap that pops up, with the alternative key beside it
+    const pop = 1 + 0.07 * Math.max(0, Math.sin(t * 6)), kx = W / 2, ky = H * 0.42;
+    const cap = (x, y, w, label, big) => {
+      ctx.save(); ctx.translate(x, y); ctx.scale(pop, pop);
+      ctx.fillStyle = '#3c3366'; roundRect(-w / 2, -32, w, 70, 12); ctx.fill();
+      ctx.fillStyle = '#f6f2ff'; roundRect(-w / 2, -38, w, 64, 12); ctx.fill();
+      ctx.strokeStyle = '#c9bff0'; ctx.lineWidth = 2; roundRect(-w / 2 + 5, -33, w - 10, 50, 9); ctx.stroke();
+      ctx.fillStyle = COLORS.ink; ctx.font = `900 ${big ? 34 : 20}px ${FONT}`; ctx.fillText(label, 0, -8);
+      ctx.restore();
+    };
+    cap(kx - 70, ky, 76, st.key, true);
+    ctx.fillStyle = '#e9e3ff'; ctx.font = `700 18px ${FONT}`; ctx.fillText('or', kx + 4, ky - 6);
+    cap(kx + 92, ky, st.alt.length > 1 ? 120 : 76, st.alt, st.alt.length === 1);
+    const msg = `Press ${st.key} ${st.keys}`;
+    ctx.font = `800 26px ${FONT}`; ctx.lineWidth = 5; ctx.strokeStyle = COLORS.ink; ctx.fillStyle = '#fff';
+    ctx.strokeText(msg, W / 2, ky + 74); ctx.fillText(msg, W / 2, ky + 74);
+  }
+  ctx.restore();
+}
+
 function act(p, action) {
   if (G.screen !== 'play' && !G.demo) return;
   const r = G.runners[p];
   if (!r || !r.alive || r.finished) return;
   if (G.counter) { resolveCounter(r); return; }   // any input during the prompt = back-kick
+  if (p === 0 && tutInput(action)) return;
   if (action === 'jump') {
     // tap jump again in mid-air for a flip (up to two per jump); falling fast = buffer the next jump instead
     if (!r.onGround && r.coyote <= 0 && !r.climb && !r.zip && !r.lowJump && r.flipT < 0 && r.flips < 2 && r.vy < 520) {
@@ -653,7 +765,7 @@ function act(p, action) {
 
 function caught(r, reason) {
   G.stats.catches++;
-  r.lives--;
+  if (!G.tut) r.lives--;   // mistakes during the tutorial are free
   if (G.demo) { // home-screen chase: never ends, just put the runner back on a roof ahead
     r.lives = 99; r.hunterDist = 110; r.streak = 0;
     if (reason === 'fell') {
@@ -896,7 +1008,7 @@ function land(r, impact) {
   }
   if (r.hero) { r.hero = false; G.bullet = Math.min(G.bullet, 0.05); addStyle(r, 40, 'Hero leap'); }
   if (impact > 1150 || r.airT > 0.85) { r.rollT = ROLL_T; G.stats.rolls++; play('roll'); addStyle(r, 10, 'Roll'); if (!G.demo) floatText(r.x, r.y - 70, 'Roll', '#ffffffcc'); }
-  else { r.landT = 0.14; play('land'); }
+  else { r.landT = 0.14; play('land', Math.min(1, impact / 1400)); }
   r.airT = 0;
 }
 
@@ -924,6 +1036,12 @@ function animate(r, dt) {
   const h = hunterSpot(r);
   r.hspot = h;
   r.hrig.update(dt, hunterRigState(r, h, dt), h.x, h.y, 1);
+  // footsteps: the runner's trainers, and the Hunter's boots getting louder as he closes in
+  if (G.screen === 'play' && r.i === 0) {
+    const wet = G.atm?.rain || 0;
+    if (r.rig.steps !== r.stepSeen) { r.stepSeen = r.rig.steps; if (r.onGround && r.rig.mode === 'run') play('step', 0.75, false, wet); }
+    if (r.hrig.steps !== r.hStepSeen) { r.hStepSeen = r.hrig.steps; if (!h.air && r.hrig.mode === 'run') play('step', clamp(1.1 - r.hunterDist / 300, 0, 1), true, wet); }
+  }
 }
 
 function timeToLand(x, y, vy, vx) {
@@ -1011,6 +1129,11 @@ function zoneAction(clientX, clientY) {
 canvas.addEventListener('pointerdown', (e) => {
   e.preventDefault();
   unlock();
+  if (e.pointerType === 'touch' || e.pointerType === 'pen') G.inputMode = 'touch';
+  if (G.tut?.active) { // the Skip chip at the top of the tutorial prompt
+    const rect = canvas.getBoundingClientRect(), x = (e.clientX - rect.left) / rect.width * W, y = (e.clientY - rect.top) / rect.height * H;
+    if (Math.abs(x - W / 2) < 115 && y > 50 && y < 92) { G.tut.active = null; tutFinish(true); return; }
+  }
   if (G.screen === 'finale') { if (G.fin.t > 0.6) endFinale(); return; }
   const z = zoneAction(e.clientX, e.clientY);
   touches.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now(), z, done: false });
@@ -1035,6 +1158,8 @@ addEventListener('keydown', (e) => {
   if ([' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(k)) e.preventDefault();
   if (e.repeat) return;
   unlock();
+  G.inputMode = 'keys';
+  if (k === 'Escape' && G.tut && G.screen === 'play') { G.tut.active = null; tutFinish(true); return; }
   if (G.screen === 'finale') { if (G.fin.t > 0.6) endFinale(); return; }
   if (k === 'Escape' && !$('howtoSheet').classList.contains('hidden')) { hide('howtoSheet'); return; }
   if (k === 'Escape' || k === 'p' || k === 'P') { G.screen === 'play' ? pause() : G.screen === 'paused' && resume(); return; }
@@ -1078,7 +1203,8 @@ function drawLane(r, top, height, cropTop = 0) {
   ctx.translate(0, -cropTop);
   const Z = F ? { z: F.zoom, x: F.fx, y: F.fy } : G.cine > 0.01 ? { z: 1 + 0.14 * G.cine, x: r.x + 50, y: r.y - 50 } : null;
   if (Z && Z.z > 1.001) { const fx = Z.x - camX, fy = Z.y - camY; ctx.translate(fx, fy); ctx.scale(Z.z, Z.z); ctx.translate(-fx, -fy); }
-  drawSky(ctx, camX, camY, viewW, li, G.time, G.bolt || 0);
+  const atm = G.atm = atmosphere(timeOfDay(li, G.demo ? 0.3 : progressOf(r)));
+  drawSky(ctx, camX, camY, viewW, li, G.time, G.bolt || 0, atm);
 
   ctx.save();
   ctx.translate(0, -camY);
@@ -1110,11 +1236,11 @@ function drawLane(r, top, height, cropTop = 0) {
   // hunter
   if (F) {
     shadow(F.hx - camX, F.hy);
-    drawRig(ctx, r.hrig, camX, { color: COLORS.hunter, back: '#a8233d', cap: !F.cap, torch: F.hState === 'run' });
+    drawRig(ctx, r.hrig, camX, { outfit: 'hunter', time: G.time, flap: Math.min(1, r.hrig.speed / 350), torch: F.hState === 'run' });
   } else if (r.alive) {
     const h = r.hspot || hunterSpot(r);
     shadow(RXs - r.hunterDist, h.y);
-    drawRig(ctx, r.hrig, camX, { color: COLORS.hunter, back: '#a8233d', cap: true, torch: true });
+    drawRig(ctx, r.hrig, camX, { outfit: 'hunter', time: G.time, flap: Math.min(1, r.hrig.speed / 350), torch: true, glow: 'rgba(255,59,92,0.35)' });
   }
   // dash afterimages
   for (const t of r.trail) {
@@ -1130,7 +1256,7 @@ function drawLane(r, top, height, cropTop = 0) {
     }
     if (!F || F.phase !== 'climb') shadow(RXs, r.y);
     drawRig(ctx, r.rig, camX, {
-      color: r.color, back: '#4fa6c4', bag: true, hood: true, scarf: COLORS.sodium, time: G.time, glow: 'rgba(139,233,255,0.5)',
+      outfit: r.i === 1 ? null : 'runner', color: r.color, bag: true, scarf: COLORS.sodium, time: G.time, glow: 'rgba(139,233,255,0.4)',
       gun: F && F.gunOut ? { spin: F.spin } : null,
     });
   }
@@ -1149,7 +1275,7 @@ function drawLane(r, top, height, cropTop = 0) {
   ctx.globalAlpha = 1;
   ctx.restore();
 
-  drawWeather(ctx, camX, viewW, li, G.time);
+  drawWeather(ctx, camX, viewW, li, G.time, atm);
   drawForeground(ctx, camX, viewW, G.time);
   ctx.restore();
 }
@@ -1471,7 +1597,7 @@ function drawHUD() {
   ctx.beginPath(); ctx.arc(W - tw + 1, H - 22, 3.5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#e9e3ff'; ctx.fillText(txt, W - 22, H - 18);
   // control hints for the first seconds
-  if (G.levelTime < 7 && G.mode === 'solo') {
+  if (G.levelTime < 7 && G.mode === 'solo' && !G.tut) {
     ctx.globalAlpha = 0.75 * clamp(7 - G.levelTime, 0, 1);
     ctx.fillStyle = '#ffffff30'; ctx.fillRect(W * 0.33, 96, 2, H - 160);
     ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.font = `700 17px ${FONT}`;
@@ -1544,20 +1670,33 @@ function drawFinaleOverlay(F) {
 function render() {
   ctx.setTransform(renderScale, 0, 0, renderScale, 0, 0);
   if (!G.course) {
-    drawSky(ctx, G.time * 80, 0, W, 0, G.time);
+    G.atm = atmosphere(0.1);
+    drawSky(ctx, G.time * 80, 0, W, 0, G.time, 0, G.atm);
   } else if (G.mode === 'solo') {
     drawLane(G.runners[0], 0, H);
   } else {
     drawLane(G.runners[0], 0, H / 2, 120);
     drawLane(G.runners[1], H / 2, H / 2, 120);
   }
+  if (G.atm) drawLightGrade(ctx, W, G.atm);
+  if (G.atm && G.time - (G.ambT || 0) > 0.5) { // outdoor ambience follows the sky
+    G.ambT = G.time; const a = G.atm;
+    Ambience.start();
+    Ambience.set({ wind: 0.35 + 0.45 * a.rain + 0.2 * (1 - a.sun), rain: a.rain, city: 0.55 - 0.25 * a.rain, birds: a.sun > 0.5 ? (a.T > 0.95 ? 1 : 0.45) : 0, horns: (1 - a.sun) * (1 - a.rain) });
+    Ambience.tick();
+  }
+  if (G.screen === 'play' && !G.demo && G.atm) { // announce the change of sky as the night goes on
+    const SKY_LINES = { Evening: 'Night is falling', Night: 'Dead of night', Storm: 'Storm rolling in', 'Before dawn': 'The rain is easing', Dawn: 'Dawn is breaking', Morning: 'Sunrise. Almost there!' };
+    if (G.skyName && G.atm.name !== G.skyName && SKY_LINES[G.atm.name]) { const r0 = G.runners[0]; floatText(r0.x + 120, r0.y - 170, SKY_LINES[G.atm.name], '#ffe3b8', true); }
+    G.skyName = G.atm.name;
+  } else if (G.screen !== 'play') G.skyName = null;
   drawVignette(ctx, W, 0.5);
   if (G.fin) drawFinaleOverlay(G.fin);
   else drawCineOverlay();
   if (G.course && !G.demo && G.screen !== 'menu' && !G.fin) {
     drawHUD();
-    drawToast();
-    drawTip();
+    drawTutorial();
+    if (!G.tut?.active) { drawToast(); drawTip(); }
   }
   if (G.course && !G.demo && G.mode === 'solo' && ['play', 'countdown'].includes(G.screen)) {
     const danger = 1 - clamp(G.runners[0].hunterDist / HUNTER_MAX, 0, 1);
@@ -1600,12 +1739,18 @@ function frame(now) {
   G.time += sdt;
   G.flash = Math.max(0, G.flash - dt);
   G.bolt = Math.max(0, (G.bolt || 0) - dt * 2.2);
-  if (G.screen === 'play' && THEMES[G.levelIdx]?.weather === 'rain' && Math.random() < dt * 0.07) { G.bolt = 1; setTimeout(() => play('thunder'), 350); }
+  if (G.screen === 'play' && (G.atm?.rain || 0) > 0.6 && Math.random() < dt * 0.07) { G.bolt = 1; setTimeout(() => play('thunder'), 350); }
   if (G.toast) { G.toast.t -= dt; if (G.toast.t <= 0) G.toast = null; }
   if (G.tipBanner && G.screen === 'play') { G.tipBanner.t -= dt; if (G.tipBanner.t <= 0) G.tipBanner = null; }
   updateFx(sdt);
   if (G.screen === 'finale') updateFinale(dt);
-  else if (G.screen === 'play') { update(sdt / 2); update(sdt / 2); }
+  else if (G.screen === 'play') {
+    if (G.tut?.active) { G.tut.active.t += dt; G.tut.active.wrong = Math.max(0, G.tut.active.wrong - dt); }
+    else {
+      update(sdt / 2); update(sdt / 2);
+      if (G.tut) { const r0 = G.runners[0]; r0.hunterDist = Math.max(r0.hunterDist, 150); tutTrigger(r0); }
+    }
+  }
   else if (G.screen === 'menu' && G.demo && G.course) { autopilot(G.runners[0]); update(dt / 2); update(dt / 2); }
   else if (G.screen === 'countdown') {
     for (const r of G.runners) animate(r, dt);   // stand ready (the rig needs a pose before the first frame of play)
@@ -1694,6 +1839,7 @@ document.addEventListener('click', (e) => {
   Sfx.ui();
   if (a === 'howto') { show('howtoSheet'); return; }
   if (a === 'closeHowto') { hide('howtoSheet'); return; }
+  if (a === 'replayTutorial') { localStorage.removeItem('rg_tut_done'); hide('howtoSheet'); return; }
   if (a === 'solo') startGame('solo', chosenLevel);
   else if (a === 'duo' && FEATURES.duo) startGame('duo', chosenLevel);
   else if (a === 'resume') resume();

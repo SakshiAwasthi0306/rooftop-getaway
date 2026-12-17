@@ -159,6 +159,7 @@ kbd {
 .controls b, .rules b { color: var(--sodium); }
 .rules { margin: 0; padding-left: 18px; font-size: 15px; line-height: 1.4; display: grid; gap: 6px; align-content: start; color: #e2dcf8; }
 .howto-sheet .btn.go { min-width: 160px; }
+.howto-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 @media (max-width: 700px) { .howto-grid { grid-template-columns: 1fr; } }
 
 /* ---------- briefing */

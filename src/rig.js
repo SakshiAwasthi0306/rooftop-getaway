@@ -4,7 +4,7 @@
 // while the body moves over it, and hands really touch the crate, the ledge or the cable.
 // Coordinates are local to the character: origin at the feet reference point, +x forward, y down.
 
-const THIGH = 18, SHIN = 18, UPPER = 12.5, FORE = 12, TORSO = 24, NECK = 3.5, HEAD_R = 7.5, FOOT = 6.5, ANKLE = 2.5;
+const THIGH = 18, SHIN = 18, UPPER = 14, FORE = 13, TORSO = 24, NECK = 4, HEAD_R = 6.3, FOOT = 7, ANKLE = 2.5;
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -138,6 +138,7 @@ export class Rig {
     this.hipOff = 0; this.hipV = 0; this.runLean = 0.25;
     this.mode = null; this.fromL = null; this.blendT = 1; this.blendDur = 0.1;
     this.L = null; this.x = 0; this.y = 0; this.facing = 1;
+    this.steps = 0; this.stance = [false, false];   // counts footfalls, for footstep sounds
   }
 
   impact(v) { this.hipV += v; }   // landing: compress the legs
@@ -218,6 +219,8 @@ export class Rig {
     for (let i = 0; i < 2; i++) {
       const p = (this.phase + i * 0.5) % 1;
       let x, y, td = null;
+      if ((p < beta) && !this.stance[i]) this.steps++;
+      this.stance[i] = p < beta;
       if (p < beta) { // stance: planted
         const u = p / beta;
         x = f - contact * u;
@@ -310,6 +313,11 @@ export function drawRig(ctx, rig, camX, style) {
 }
 
 export function drawJoints(ctx, L, x, y, facing, style) {
+  if (style.outfit) return drawDressed(ctx, L, x, y, facing, style);
+  return drawFlat(ctx, L, x, y, facing, style);
+}
+
+function drawFlat(ctx, L, x, y, facing, style) {
   const sc = style.scale || 1;
   ctx.save();
   ctx.translate(x, y);
@@ -379,6 +387,158 @@ export function drawJoints(ctx, L, x, y, facing, style) {
     g.addColorStop(0, 'rgba(255,240,160,0.3)'); g.addColorStop(1, 'rgba(255,240,160,0)');
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.moveTo(h[0], h[1]); ctx.lineTo(h[0] + 260, h[1] - 55); ctx.lineTo(h[0] + 260, h[1] + 55); ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------- dressed characters
+// Real people rather than stick figures: skin, hair, clothes and shoes, tapered limbs,
+// far-side limbs a shade darker. Proportions are roughly 6.5 heads tall.
+export const OUTFITS = {
+  runner: { skin: '#b9784f', skinFar: '#94603f', top: '#2f9fc4', topFar: '#227a99', topShade: '#1d6680', pants: '#2b2e4c', pantsFar: '#1e2036',
+    shoe: '#f1eee6', shoeFar: '#c9c4b8', accent: '#e8344e', sole: '#3a3446', hood: true, rim: 'rgba(170,240,255,0.55)' },
+  hunter: { skin: '#cf9a74', skinFar: '#a97a58', top: '#8e2234', topFar: '#661828', topShade: '#52121f', pants: '#1a1622', pantsFar: '#110e17',
+    shoe: '#1d1a24', shoeFar: '#141119', accent: '#ff3b5c', sole: '#0b0910', coat: true, cap: '#151019', hair: '#1a1210', rim: 'rgba(255,120,140,0.5)' },
+};
+
+function capsule(ctx, a, b, ra, rb, col) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || 1e-3;
+  const nx = -dy / d, ny = dx / d;
+  ctx.fillStyle = col;
+  ctx.beginPath();
+  ctx.moveTo(a[0] + nx * ra, a[1] + ny * ra); ctx.lineTo(b[0] + nx * rb, b[1] + ny * rb);
+  ctx.lineTo(b[0] - nx * rb, b[1] - ny * rb); ctx.lineTo(a[0] - nx * ra, a[1] - ny * ra); ctx.closePath();
+  ctx.moveTo(a[0] + ra, a[1]); ctx.arc(a[0], a[1], ra, 0, TAU);
+  ctx.moveTo(b[0] + rb, b[1]); ctx.arc(b[0], b[1], rb, 0, TAU);
+  ctx.fill();
+}
+
+function drawDressed(ctx, L, x, y, facing, style) {
+  const O = OUTFITS[style.outfit], sc = style.scale || 1;
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(facing * sc, sc);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (style.glow) { ctx.shadowColor = style.glow; ctx.shadowBlur = 6; }
+
+  const ux0 = L.chest[0] - L.hip[0], uy0 = L.chest[1] - L.hip[1], ul = Math.hypot(ux0, uy0) || 1;
+  const up = [ux0 / ul, uy0 / ul];             // along the spine, hip -> chest
+  const fw = [-up[1], up[0]];                   // body forward (chest side)
+  const ha = Math.atan2(L.head[1] - L.neck[1], L.head[0] - L.neck[0]);
+  const hu = [Math.cos(ha), Math.sin(ha)], hf = [-hu[1], hu[0]]; // head up / face forward
+  const P = (p, a, b, k1, k2 = 0) => [p[0] + a[0] * k1 + (b ? b[0] * k2 : 0), p[1] + a[1] * k1 + (b ? b[1] * k2 : 0)];
+
+  const leg = (i, far) => {
+    const pants = far ? O.pantsFar : O.pants;
+    capsule(ctx, L.hip, L.knee[i], 4.7, 3.7, pants);
+    capsule(ctx, L.knee[i], L.ankle[i], 3.7, 2.6, pants);
+    // shoe: heel behind the ankle, toe cap forward, darker sole underneath
+    const a = L.ankle[i], t = L.toe[i];
+    const fx = t[0] - a[0], fy = t[1] - a[1], fl = Math.hypot(fx, fy) || 1, f = [fx / fl, fy / fl];
+    let n = [f[1], -f[0]];                           // the side of the foot facing the shin
+    const kx = L.knee[i][0] - a[0], ky = L.knee[i][1] - a[1];
+    if (n[0] * kx + n[1] * ky < 0) n = [-n[0], -n[1]];
+    const heel = P(a, f, n, -3, -1.6), toe = P(t, f, n, 1.2, -1.4);
+    ctx.fillStyle = far ? O.shoeFar : O.shoe;
+    ctx.beginPath();
+    ctx.moveTo(...P(heel, n, null, 4.2)); ctx.lineTo(...P(a, n, f, 3.4, 1.5));
+    ctx.quadraticCurveTo(...P(t, n, null, 3.2), ...P(toe, n, null, 1.4));
+    ctx.lineTo(...toe); ctx.lineTo(...heel); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = O.sole; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(...heel); ctx.lineTo(...toe); ctx.stroke();
+    if (!far) { ctx.strokeStyle = O.accent; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.moveTo(...P(heel, n, f, 2.2, 1)); ctx.lineTo(...P(a, n, f, 2, 3.5)); ctx.stroke(); }
+  };
+  const arm = (i, far) => {
+    const sleeve = far ? O.topFar : O.top;
+    capsule(ctx, L.chest, L.elbow[i], 3.5, 2.9, sleeve);
+    capsule(ctx, L.elbow[i], L.hand[i], 2.9, 2.3, sleeve);
+    const h = L.hand[i], e = L.elbow[i];
+    const d = Math.hypot(h[0] - e[0], h[1] - e[1]) || 1;
+    const hp = [h[0] + (h[0] - e[0]) / d * 1.6, h[1] + (h[1] - e[1]) / d * 1.6];
+    ctx.fillStyle = far ? O.skinFar : O.skin; ctx.beginPath(); ctx.arc(hp[0], hp[1], 2.5, 0, TAU); ctx.fill();
+  };
+
+  arm(1, true);
+  leg(1, true);
+  // long coat tails fly back with speed
+  if (O.coat) {
+    const fl = style.flap ?? 0.5, wave = Math.sin((style.time || 0) * 14) * 1.5 * fl;
+    const hemF = P(L.hip, up, fw, -15, 3), hemB = P(L.hip, up, fw, -13 + wave, -6 - 9 * fl);
+    ctx.fillStyle = O.topFar;
+    ctx.beginPath(); ctx.moveTo(...P(L.hip, fw, null, 5)); ctx.lineTo(...hemF); ctx.lineTo(...hemB); ctx.lineTo(...P(L.hip, fw, up, -6, 3)); ctx.closePath(); ctx.fill();
+  }
+  leg(0, false);
+  if (style.bag) { // backpack full of cash
+    const c = P(L.hip, up, fw, 15, -7.5);
+    ctx.fillStyle = '#d8a93a'; ctx.beginPath(); ctx.ellipse(c[0], c[1], 6.5, 9, Math.atan2(up[1], up[0]) + Math.PI / 2, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#f5c542'; ctx.beginPath(); ctx.ellipse(c[0] - fw[0] * 1.5, c[1] - fw[1] * 1.5, 4.5, 7, Math.atan2(up[1], up[0]) + Math.PI / 2, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#8a6a1c'; ctx.font = 'bold 7px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('₹', c[0] - fw[0] * 1.5, c[1] - fw[1] * 1.5);
+  }
+  // torso: hoodie / coat, wider at the shoulders, hem below the hip
+  const hemF = P(L.hip, up, fw, -3, 4.6), hemB = P(L.hip, up, fw, -3, -4.8);
+  const shF = P(L.chest, up, fw, -1, 5.2), shB = P(L.chest, up, fw, 0, -5.6);
+  ctx.fillStyle = O.top;
+  ctx.beginPath(); ctx.moveTo(...hemB); ctx.lineTo(...hemF);
+  ctx.quadraticCurveTo(...P(L.hip, up, fw, 12, 6.2), ...shF);
+  ctx.quadraticCurveTo(...P(L.chest, up, null, 5), ...shB);
+  ctx.quadraticCurveTo(...P(L.hip, up, fw, 12, -6.6), ...hemB); ctx.fill();
+  ctx.save(); ctx.clip();  // back-side shading and a waistband
+  ctx.fillStyle = O.topShade; ctx.globalAlpha = 0.55;
+  ctx.beginPath(); ctx.moveTo(...hemB); ctx.lineTo(...shB); ctx.lineTo(...P(L.chest, up, fw, 0, -1.5)); ctx.lineTo(...P(L.hip, up, fw, 0, -2)); ctx.fill();
+  ctx.globalAlpha = 1;
+  if (O.coat) { ctx.strokeStyle = O.topShade; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(...P(L.hip, up, fw, 0, 3.2)); ctx.lineTo(...P(L.chest, up, fw, -2, 3.8)); ctx.stroke(); }
+  else { ctx.strokeStyle = O.topShade; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(...P(L.hip, up, fw, -1.5, -6)); ctx.lineTo(...P(L.hip, up, fw, -1.5, 6)); ctx.stroke(); }
+  ctx.restore();
+  if (style.scarf) { // bandana tail streaming behind the neck
+    const t = style.time || 0;
+    ctx.strokeStyle = style.scarf; ctx.lineCap = 'round';
+    let px = L.neck[0], py = L.neck[1];
+    for (let i = 1; i <= 5; i++) {
+      const nx = L.neck[0] - i * 4, ny = L.neck[1] + i * 0.9 + Math.sin(t * 15 - i * 0.95) * i * 0.6;
+      ctx.lineWidth = 3.4 - i * 0.45; ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(nx, ny); ctx.stroke(); px = nx; py = ny;
+    }
+  }
+  // neck and head
+  capsule(ctx, P(L.chest, up, null, -1), L.neck, 2.6, 2.3, O.skin);
+  const H0 = L.head, R = HEAD_R;
+  if (O.hood) {
+    ctx.fillStyle = O.topFar; ctx.beginPath(); ctx.arc(...P(H0, hf, hu, -1.2, 0.6), R + 2, 0, TAU); ctx.fill();
+    ctx.fillStyle = O.skin; ctx.beginPath(); ctx.arc(...P(H0, hf, null, 1.3), R - 0.8, 0, TAU); ctx.fill();
+    ctx.strokeStyle = O.top; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(...P(H0, hf, hu, -1.2, 0.6), R + 1, ha - 0.2 + Math.PI, ha + 1.6 + Math.PI); ctx.stroke();
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(...P(H0, hf, null, 1.3), R - 0.6, ha - 2.4, ha - 0.9); ctx.stroke();
+  } else {
+    ctx.fillStyle = O.skin; ctx.beginPath(); ctx.arc(H0[0], H0[1], R, 0, TAU); ctx.fill();
+    ctx.fillStyle = O.hair; ctx.beginPath(); ctx.arc(H0[0], H0[1], R + 0.3, ha - Math.PI * 0.85, ha + 0.2); ctx.closePath(); ctx.fill();
+  }
+  // face: nose, eye (or the Hunter's tinted glasses), ear
+  ctx.fillStyle = O.skin; ctx.beginPath(); ctx.arc(...P(H0, hf, hu, R - 0.2, -0.6), 1.5, 0, TAU); ctx.fill();
+  if (O.cap) {
+    ctx.fillStyle = '#0d0b12'; ctx.beginPath(); ctx.moveTo(...P(H0, hf, hu, 1.5, 1.8)); ctx.lineTo(...P(H0, hf, hu, R + 0.6, 1.4)); ctx.lineTo(...P(H0, hf, hu, R + 0.3, 0)); ctx.lineTo(...P(H0, hf, hu, 1.5, 0.2)); ctx.fill();
+    const cc = P(H0, hu, null, 0.8);
+    ctx.fillStyle = O.cap; ctx.beginPath(); ctx.arc(cc[0], cc[1], R + 0.5, ha - Math.PI / 2 - 0.1, ha + Math.PI / 2 + 0.1); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(...P(H0, hf, hu, R - 1, 2.6)); ctx.lineTo(...P(H0, hf, hu, R + 5, 1.6)); ctx.lineTo(...P(H0, hf, hu, R - 1, 1.2)); ctx.fill();
+    ctx.strokeStyle = O.accent; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(...P(cc, hf, hu, -R, 0.9)); ctx.lineTo(...P(cc, hf, hu, R - 0.5, 0.9)); ctx.stroke();
+  } else {
+    ctx.fillStyle = '#1b1220'; ctx.beginPath(); ctx.arc(...P(H0, hf, hu, R - 2.4, 1), 0.95, 0, TAU); ctx.fill();
+  }
+  ctx.fillStyle = O.skinFar; ctx.beginPath(); ctx.arc(...P(H0, hf, hu, -0.8, -0.2), 1.2, 0, TAU); ctx.fill();
+
+  if (style.gun) {
+    const h = L.hand[0], e = L.elbow[0];
+    ctx.save(); ctx.translate(h[0], h[1]); ctx.rotate(Math.atan2(h[1] - e[1], h[0] - e[0]) + (style.gun.spin || 0));
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = '#1b1c26'; ctx.fillRect(-2, -3.5, 17, 6); ctx.fillRect(-1, 0, 5, 9);
+    ctx.fillStyle = '#8a90a8'; ctx.fillRect(-2, -3.5, 17, 1.6);
+    ctx.restore();
+  }
+  arm(0, false);
+  if (style.torch) {
+    ctx.shadowBlur = 0;
+    const h = L.hand[0];
+    ctx.fillStyle = '#2a2633'; ctx.fillRect(h[0] - 1, h[1] - 2.2, 7, 4.4);
+    const g = ctx.createLinearGradient(h[0], h[1], h[0] + 260, h[1]);
+    g.addColorStop(0, 'rgba(255,240,160,0.3)'); g.addColorStop(1, 'rgba(255,240,160,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(h[0] + 6, h[1]); ctx.lineTo(h[0] + 260, h[1] - 55); ctx.lineTo(h[0] + 260, h[1] + 55); ctx.closePath(); ctx.fill();
   }
   ctx.restore();
 }

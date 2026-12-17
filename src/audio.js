@@ -12,10 +12,11 @@ export function setSetting(key, on) {
   settings[key] = on;
   store.set('rg_audio', settings);
   if (key === 'music') Music.apply();
+  if (key === 'sfx' && ambBus) ambBus.gain.setTargetAtTime(on ? 1 : 0, ac.currentTime, 0.2);
   if (key === 'voice' && !on) Voice.stop();
 }
 
-let ac = null, master, sfxBus, musicBus, echo;
+let ac = null, master, sfxBus, musicBus, echo, verb, ambBus;
 const rnd = (a, b) => a + Math.random() * (b - a);
 
 function build() {
@@ -32,6 +33,16 @@ function build() {
   const wet = ac.createGain(); wet.gain.value = 0.3;
   const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 3200;
   echo.connect(lp).connect(fb).connect(echo); lp.connect(wet).connect(master);
+  // open-air reverb: a generated impulse (decaying stereo noise) so sounds sit in a space
+  const len = Math.floor(ac.sampleRate * 2.2), ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2); }
+  const conv = ac.createConvolver(); conv.buffer = ir;
+  verb = ac.createGain(); verb.gain.value = 1;
+  const verbOut = ac.createGain(); verbOut.gain.value = 0.32;
+  verb.connect(conv).connect(verbOut).connect(master);
+  const mSend = ac.createGain(); mSend.gain.value = 0.35; musicBus.connect(mSend).connect(verb);
+  const sSend = ac.createGain(); sSend.gain.value = 0.12; sfxBus.connect(sSend).connect(verb);
+  ambBus = ac.createGain(); ambBus.gain.value = settings.sfx ? 1 : 0; ambBus.connect(master);
 }
 
 // Browsers only allow sound after the player touches the page.
@@ -84,13 +95,27 @@ let coinChain = 0, lastCoin = 0;
 export const Sfx = {
   ui() { if (!ready()) return; osc('triangle', 1400, 1100, now(), 0.06, 0.06); },
   select() { if (!ready()) return; const t = now(); osc('triangle', 660, 660, t, 0.07, 0.07); osc('triangle', 990, 990, t + 0.06, 0.1, 0.06, sfxBus, { toEcho: 0.4 }); },
-  jump() {
-    if (!ready()) return; const t = now(), d = rnd(0.95, 1.06);
-    osc('triangle', 260 * d, 720 * d, t, 0.16, 0.13);
-    osc('square', 520 * d, 1100 * d, t, 0.07, 0.025);
-    noise(t, 0.14, 0.05, { type: 'highpass', f0: 2500, f1: 5000 });
+  jump() { // shoe scuff on the push-off, a swish of clothes, a short breath, and a soft tone for feedback
+    if (!ready()) return; const t = now(), d = rnd(0.92, 1.08);
+    noise(t, 0.05, 0.12, { type: 'highpass', f0: 2600 * d, f1: 4200 });
+    osc('sine', 120 * d, 60, t, 0.07, 0.12);
+    noise(t + 0.02, 0.24, 0.09, { type: 'bandpass', f0: 380 * d, f1: 1500, q: 0.9 });
+    noise(t + 0.01, 0.16, 0.035, { type: 'bandpass', f0: 1100 * d, f1: 900, q: 2.5 });
+    osc('triangle', 330 * d, 520 * d, t, 0.1, 0.035);
   },
-  land() { if (!ready()) return; const t = now(); osc('sine', 140, 48, t, 0.12, 0.16); noise(t, 0.08, 0.05, { type: 'lowpass', f0: 900 }); },
+  land(heavy = 0.5) { // body weight onto the roof: thump, grit under the shoes, clothes settling
+    if (!ready()) return; const t = now(), k = 0.6 + heavy * 0.6;
+    osc('sine', 130, 42, t, 0.16, 0.2 * k);
+    noise(t, 0.12, 0.1 * k, { type: 'lowpass', f0: 2600, f1: 500 });
+    noise(t + 0.03, 0.12, 0.04, { type: 'bandpass', f0: 4200, q: 1.2 });
+    noise(t + 0.04, 0.18, 0.035, { type: 'bandpass', f0: 600, f1: 300, q: 1 });
+  },
+  step(vol = 1, heavy = false, wet = 0) { // one footfall; boots are lower and harder
+    if (!ready() || vol < 0.03) return; const t = now(), d = rnd(0.85, 1.15);
+    osc('sine', (heavy ? 85 : 110) * d, 45, t, 0.06, (heavy ? 0.13 : 0.08) * vol);
+    noise(t, heavy ? 0.06 : 0.045, (heavy ? 0.09 : 0.06) * vol, { type: 'bandpass', f0: (heavy ? 1100 : 1800) * d, q: 1.1 });
+    if (wet > 0.1) noise(t + 0.01, 0.09, 0.05 * vol * wet, { type: 'highpass', f0: 3000 * d, f1: 1800 });
+  },
   slide() { if (!ready()) return; const t = now(); noise(t, 0.34, 0.12, { type: 'bandpass', f0: 3200, f1: 700, q: 0.8 }); osc('sine', 90, 60, t, 0.2, 0.06); },
   coin() {
     if (!ready()) return; const t = now();
@@ -158,13 +183,15 @@ export const Sfx = {
 // A minor, i-VI-III-VII (Am F C G). Menu: slow pads and a soft arp.
 // Levels: bass, arp and drums; tempo rises per level; intensity (Hunter distance) adds layers.
 const CHORDS = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+// each level has its own progression: market (Am F C G), the bay at night (Dm Bb F C), dawn heights (Em C G D)
+const LEVEL_CHORDS = [CHORDS, [[50, 53, 57], [46, 50, 53], [53, 57, 60], [48, 52, 55]], [[52, 55, 59], [48, 52, 55], [55, 59, 62], [50, 54, 57]]];
 const midi = (n) => 440 * Math.pow(2, (n - 69) / 12);
 
 export const Music = {
   mode: 'off', bpm: 92, step: 0, nextT: 0, timer: null, intensity: 0, ducked: false, paused: false,
   play(mode, level = 0) {
     if (!ac) return;
-    this.mode = mode; this.bpm = mode === 'menu' ? 92 : [112, 122, 132][level] || 120;
+    this.mode = mode; this.level = level; this.bpm = mode === 'menu' ? 92 : [112, 122, 132][level] || 120;
     this.step = 0; this.nextT = ac.currentTime + 0.08; this.intensity = 0; this.paused = false;
     if (!this.timer) this.timer = setInterval(() => this.tick(), 25);
     this.apply();
@@ -190,7 +217,7 @@ export const Music = {
     }
   },
   playStep(s, t, spb) {
-    const bar = Math.floor(s / 16), i = s % 16, chord = CHORDS[bar];
+    const bar = Math.floor(s / 16), i = s % 16, chord = (this.mode === 'menu' ? CHORDS : LEVEL_CHORDS[this.level] || CHORDS)[bar];
     const I = this.paused ? 0 : this.intensity;
     if (this.mode === 'menu') {
       if (i === 0) chord.forEach((n) => osc('triangle', midi(n), midi(n), t, spb * 15, 0.035, musicBus, { attack: 0.4 }));
@@ -199,6 +226,8 @@ export const Music = {
       if (i % 4 === 2) noise(t, 0.03, 0.012, { type: 'highpass', f0: 7000, out: musicBus });
       return;
     }
+    // pad: a soft wide chord under everything, held for the bar
+    if (i === 0) chord.forEach((n, k) => osc('sawtooth', midi(n) * (k === 1 ? 1.003 : 1), midi(n), t, spb * 16, 0.016, musicBus, { attack: 0.5, filter: { type: 'lowpass', freq: 700 + I * 900, q: 0.7 } }));
     // bass: driving 8ths with an octave pop
     if (i % 2 === 0) {
       const n = chord[0] - 24 + (i % 8 === 6 ? 12 : 0);
@@ -214,6 +243,53 @@ export const Music = {
     if (i % 2 === 1 || I > 0.35) noise(t, 0.035, i % 2 ? 0.03 : 0.015, { type: 'highpass', f0: 8000, out: musicBus });
     // alarm stab when the Hunter is very close
     if (I > 0.75 && i % 8 === 0) osc('square', midi(81), midi(80), t, spb * 2, 0.02, musicBus, { filter: { type: 'lowpass', freq: 2400 } });
+  },
+};
+
+// ---------------------------------------------------------------- ambience
+// Continuous outdoor sound that follows the sky: wind, rain, the city's low rumble,
+// plus occasional distant car horns at night and birds at dawn.
+export const Ambience = {
+  nodes: null, want: { wind: 0.4, rain: 0, city: 0.5, birds: 0, horns: 0.5 }, nextEvent: 0,
+  start() {
+    if (!ac || this.nodes) return;
+    const buf = ac.createBuffer(2, ac.sampleRate * 3, ac.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = buf.getChannelData(c); let b = 0; for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; b = 0.97 * b + 0.03 * w; d[i] = c ? w : w * 0.6 + b * 2; } }
+    const loop = (filterType, freq, q = 0.7) => {
+      const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+      const f = ac.createBiquadFilter(); f.type = filterType; f.frequency.value = freq; f.Q.value = q;
+      const g = ac.createGain(); g.gain.value = 0;
+      src.connect(f).connect(g).connect(ambBus); src.start(0, Math.random() * 2);
+      return { f, g };
+    };
+    const wind = loop('lowpass', 420), rain = loop('highpass', 1200), patter = loop('bandpass', 3400, 1.4), city = loop('lowpass', 160);
+    const lfo = ac.createOscillator(), lg = ac.createGain(); lfo.frequency.value = 0.13; lg.gain.value = 260; lfo.connect(lg).connect(wind.f.frequency); lfo.start();
+    this.nodes = { wind, rain, patter, city };
+    this.apply();
+  },
+  set(w) { Object.assign(this.want, w); this.apply(); },
+  apply() {
+    if (!this.nodes) return;
+    const T = ac.currentTime, n = this.nodes, w = this.want;
+    n.wind.g.gain.setTargetAtTime(0.05 * w.wind, T, 0.6);
+    n.rain.g.gain.setTargetAtTime(0.07 * w.rain, T, 0.6);
+    n.patter.g.gain.setTargetAtTime(0.03 * w.rain, T, 0.6);
+    n.city.g.gain.setTargetAtTime(0.09 * w.city, T, 0.6);
+  },
+  tick() { // occasional one-off sounds
+    if (!this.nodes || !settings.sfx) return;
+    const T = ac.currentTime;
+    if (T < this.nextEvent) return;
+    this.nextEvent = T + 2 + Math.random() * 5;
+    const w = this.want;
+    if (w.birds > 0.2 && Math.random() < w.birds) { // a little bird phrase
+      const base = rnd(2600, 3600), n = 2 + (Math.random() * 4 | 0);
+      for (let i = 0; i < n; i++) osc('sine', base * rnd(0.9, 1.1), base * rnd(1.15, 1.4), T + i * 0.11, 0.07, 0.025 * w.birds, ambBus);
+    } else if (w.horns > 0.2 && Math.random() < 0.35 * w.horns) { // a car horn far below in the street
+      const f = rnd(300, 420), d = rnd(0.18, 0.45);
+      osc('square', f, f, T, d, 0.012, ambBus, { filter: { type: 'lowpass', freq: 900 } });
+      osc('square', f * 1.26, f * 1.26, T, d, 0.009, ambBus, { filter: { type: 'lowpass', freq: 900 } });
+    }
   },
 };
 

@@ -23,6 +23,40 @@ export const THEMES = [
   },
 ];
 
+// ---------------------------------------------------------------- time of day
+// The whole getaway runs from dusk to sunrise: level 1 goes dusk -> night, level 2 night -> storm,
+// level 3 storm -> dawn -> morning, so you reach the helicopter as the sun comes up.
+// atmosphere(T) blends these keys for T in 0..1 (see timeOfDay for how a level maps onto T).
+const SKY_KEYS = [
+  { T: 0.00, name: 'Dusk', sky: ['#1a1240', '#5a3a7a', '#f08a5d'], hz: '255,150,90', cloud: '255,170,150', cloudA: 0.18, stars: 0.12, moon: 0.35, sun: 0.9, sunY: 0.95, rain: 0, fog: 0, dust: 1, warm: 0.25, cool: 0, light: [255, 150, 90, 0.16] },
+  { T: 0.16, name: 'Evening', sky: ['#0b0820', '#251a4e', '#5b3370'], hz: '255,154,90', cloud: '186,160,255', cloudA: 0.13, stars: 0.75, moon: 1, sun: 0, sunY: 1.1, rain: 0, fog: 0, dust: 0.7, warm: 0.05, cool: 0, light: [0, 0, 0, 0] },
+  { T: 0.34, name: 'Night', sky: ['#040918', '#0d2149', '#285585'], hz: '95,208,255', cloud: '150,200,255', cloudA: 0.13, stars: 1, moon: 1, sun: 0, sunY: 1.1, rain: 0, fog: 0.7, dust: 0.1, warm: 0, cool: 0.08, light: [0, 0, 0, 0] },
+  { T: 0.48, name: 'Storm', sky: ['#07060e', '#1b1530', '#3a2b4c'], hz: '160,140,220', cloud: '110,100,140', cloudA: 0.42, stars: 0, moon: 0.1, sun: 0, sunY: 1.1, rain: 1, fog: 0.3, dust: 0, warm: 0, cool: 0.12, light: [60, 60, 110, 0.2] },
+  { T: 0.70, name: 'Storm', sky: ['#08030e', '#270c2b', '#6e1c45'], hz: '255,79,139', cloud: '150,100,140', cloudA: 0.38, stars: 0, moon: 0.1, sun: 0, sunY: 1.1, rain: 1, fog: 0.2, dust: 0, warm: 0, cool: 0.08, light: [70, 40, 90, 0.18] },
+  { T: 0.80, name: 'Before dawn', sky: ['#100c2a', '#3b2a5e', '#8a4a6a'], hz: '255,140,150', cloud: '200,150,190', cloudA: 0.22, stars: 0.35, moon: 0.5, sun: 0, sunY: 1.05, rain: 0.15, fog: 0.4, dust: 0, warm: 0.06, cool: 0.05, light: [0, 0, 0, 0] },
+  { T: 0.90, name: 'Dawn', sky: ['#2d3b7c', '#c46a8a', '#ffb37a'], hz: '255,180,120', cloud: '255,190,170', cloudA: 0.32, stars: 0.05, moon: 0.15, sun: 1, sunY: 0.88, rain: 0, fog: 0.5, dust: 0.4, warm: 0.3, cool: 0, light: [255, 170, 120, 0.22] },
+  { T: 1.00, name: 'Morning', sky: ['#4c8fd6', '#9cc7ec', '#ffe3b8'], hz: '255,230,190', cloud: '255,255,255', cloudA: 0.5, stars: 0, moon: 0, sun: 1, sunY: 0.28, rain: 0, fog: 0.15, dust: 0.3, warm: 0.12, cool: 0.38, light: [255, 240, 215, 0.34] },
+];
+const hexToArr = (h) => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+const mixHex = (a, b, t) => { const A = hexToArr(a), B = hexToArr(b); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',')})`; };
+const mixRgb = (a, b, t) => { const A = a.split(',').map(Number), B = b.split(',').map(Number); return A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(','); };
+export function atmosphere(T) {
+  T = Math.max(0, Math.min(1, T));
+  let i = 0; while (i < SKY_KEYS.length - 2 && T > SKY_KEYS[i + 1].T) i++;
+  const A = SKY_KEYS[i], B = SKY_KEYS[i + 1];
+  const k = Math.max(0, Math.min(1, (T - A.T) / (B.T - A.T || 1)));
+  const m = (key) => A[key] + (B[key] - A[key]) * k;
+  return {
+    T, name: k < 0.5 ? A.name : B.name,
+    sky: A.sky.map((c, j) => mixHex(c, B.sky[j], k)), hz: mixRgb(A.hz, B.hz, k), cloud: mixRgb(A.cloud, B.cloud, k),
+    cloudA: m('cloudA'), stars: m('stars'), moon: m('moon'), sun: m('sun'), sunY: m('sunY'), rain: m('rain'), fog: m('fog'), dust: m('dust'),
+    warm: m('warm'), cool: m('cool'), light: A.light.map((v, j) => v + (B.light[j] - v) * k),
+  };
+}
+// where each level sits on the dusk-to-sunrise timeline
+const LEVEL_SPAN = [[0, 0.3], [0.3, 0.64], [0.64, 1]];
+export const timeOfDay = (li, progress) => { const [a, b] = LEVEL_SPAN[li] || LEVEL_SPAN[0]; return a + (b - a) * Math.max(0, Math.min(1, progress)); };
+
 // ---------------------------------------------------------------- helpers
 function mulberry(a) {
   return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -83,6 +117,11 @@ function makeLayer(seed, base, wins, minH, maxH, density, near) {
 }
 
 const layerCache = new Map();
+function tinted(img, color) { // the layer's silhouette in one flat colour, used as aerial haze
+  const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
 function layersFor(li) {
   if (!layerCache.has(li)) {
     const t = THEMES[li];
@@ -91,6 +130,7 @@ function layersFor(li) {
       { img: makeLayer(li * 31 + 5, t.layers[1], t.win, 120, 290, 0.16, false), k: 0.16 },
       { img: makeLayer(li * 31 + 9, t.layers[2], t.win, 80, 220, 0.2, true), k: 0.3 },
     ]);
+    for (const L of layerCache.get(li)) { L.cool = tinted(L.img, '#b9cbe6'); L.warm = tinted(L.img, '#ffb98f'); }
   }
   return layerCache.get(li);
 }
@@ -99,28 +139,42 @@ const STARS = Array.from({ length: 140 }, (_, i) => { const r = mulberry(i * 17 
 const CLOUDS = Array.from({ length: 6 }, (_, i) => { const r = mulberry(i * 51 + 9); return { x: r() * 1600, y: 40 + r() * 150, s: 0.7 + r() * 0.9, v: 4 + r() * 8 }; });
 
 // ---------------------------------------------------------------- background
-export function drawSky(ctx, camX, camY, viewW, li, time, bolt = 0) {
-  const t = THEMES[li];
+export function drawSky(ctx, camX, camY, viewW, li, time, bolt = 0, atm = atmosphere(timeOfDay(li, 0.3))) {
+  const t = { ...THEMES[li], sky: atm.sky, horizon: atm.hz, cloud: atm.cloud };
   const g = ctx.createLinearGradient(0, -80, 0, H + 80);
   g.addColorStop(0, t.sky[0]); g.addColorStop(0.55, t.sky[1]); g.addColorStop(1, t.sky[2]);
   ctx.fillStyle = g; ctx.fillRect(0, -120, viewW, H + 240);
+
+  // the sun: low and orange at dusk and dawn, high and white by morning
+  if (atm.sun > 0.01) {
+    const sx = viewW * 0.3, sy = H * atm.sunY - camY * 0.05, day = Math.max(0, 1 - atm.sunY) ;
+    glow(ctx, sx, sy, 260, atm.sunY > 0.6 ? '255,170,100' : '255,240,200', 0.35 * atm.sun);
+    glow(ctx, sx, sy, 80, '255,250,225', 0.5 * atm.sun);
+    ctx.fillStyle = mixHex('#ff9a55', '#fff6dc', Math.min(1, day * 1.6)); ctx.globalAlpha = atm.sun;
+    ctx.beginPath(); ctx.arc(sx, sy, 34, 0, TAU); ctx.fill(); ctx.globalAlpha = 1;
+  }
 
   // stars
   ctx.fillStyle = '#fff';
   for (const [sx, sy, sz, ph] of STARS) {
     let x = (sx - camX * 0.01) % 1400; if (x < 0) x += 1400;
     if (x > viewW) continue;
-    ctx.globalAlpha = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(time * 1.7 + ph));
+    ctx.globalAlpha = atm.stars * (0.25 + 0.45 * (0.5 + 0.5 * Math.sin(time * 1.7 + ph)));
+    if (ctx.globalAlpha < 0.01) continue;
     ctx.fillRect(x, sy - camY * 0.04, sz, sz);
   }
   ctx.globalAlpha = 1;
 
   // moon
-  const mx = viewW * 0.64, my = 74 - camY * 0.05;
-  glow(ctx, mx, my, 150, hexRgb(t.moon), 0.16);
-  ctx.fillStyle = t.moon; ctx.beginPath(); ctx.arc(mx, my, 30, 0, TAU); ctx.fill();
-  ctx.fillStyle = 'rgba(120,100,140,0.07)';
-  ctx.beginPath(); ctx.arc(mx - 9, my - 6, 7, 0, TAU); ctx.arc(mx + 8, my + 9, 5, 0, TAU); ctx.arc(mx + 11, my - 10, 3.5, 0, TAU); ctx.fill();
+  const mx = viewW * 0.64, my = 74 - camY * 0.05 + (1 - atm.moon) * 30;
+  if (atm.moon > 0.01) {
+    ctx.globalAlpha = atm.moon;
+    glow(ctx, mx, my, 150, hexRgb(t.moon), 0.16);
+    ctx.fillStyle = t.moon; ctx.beginPath(); ctx.arc(mx, my, 30, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(120,100,140,0.07)';
+    ctx.beginPath(); ctx.arc(mx - 9, my - 6, 7, 0, TAU); ctx.arc(mx + 8, my + 9, 5, 0, TAU); ctx.arc(mx + 11, my - 10, 3.5, 0, TAU); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
 
   // clouds, lit from the moon side
   for (const c of CLOUDS) {
@@ -128,11 +182,19 @@ export function drawSky(ctx, camX, camY, viewW, li, time, bolt = 0) {
     if (x > viewW + 200) continue;
     const y = c.y - camY * 0.05;
     const cg = ctx.createLinearGradient(0, y - 22 * c.s, 0, y + 18 * c.s);
-    cg.addColorStop(0, `rgba(${t.cloud},0.13)`); cg.addColorStop(1, `rgba(${t.cloud},0.02)`);
+    cg.addColorStop(0, `rgba(${t.cloud},${atm.cloudA})`); cg.addColorStop(1, `rgba(${t.cloud},${atm.cloudA * 0.15})`);
     ctx.fillStyle = cg;
     ctx.beginPath();
     for (let k = 0; k < 4; k++) ctx.ellipse(x + k * 46 * c.s, y + Math.sin(k * 2.1) * 6, 74 * c.s, 15 * c.s, 0, 0, TAU);
     ctx.fill();
+  }
+
+  if (atm.rain > 0.2) { // a low storm deck rolling over the city
+    for (let k = 0; k < 5; k++) {
+      let x = (k * 360 - camX * 0.08 - time * 22) % 1800; if (x < -400) x += 1800;
+      ctx.fillStyle = `rgba(${t.cloud},${0.22 * atm.rain})`;
+      ctx.beginPath(); ctx.ellipse(x + 180, 40 - camY * 0.05 + (k % 2) * 30, 260, 46, 0, 0, TAU); ctx.fill();
+    }
   }
 
   // lightning flash lights the whole sky
@@ -146,7 +208,7 @@ export function drawSky(ctx, camX, camY, viewW, li, time, bolt = 0) {
     const a = -Math.PI / 2 + Math.sin(time * 0.35 + i * 2.3) * 0.5;
     const len = 620, spread = 0.07;
     const bg = ctx.createLinearGradient(bx, H, bx + Math.cos(a) * len, H + Math.sin(a) * len);
-    bg.addColorStop(0, `rgba(${t.horizon},0.14)`); bg.addColorStop(1, `rgba(${t.horizon},0)`);
+    bg.addColorStop(0, `rgba(${t.horizon},${0.14 * (1 - atm.sun * 0.85)})`); bg.addColorStop(1, `rgba(${t.horizon},0)`);
     ctx.fillStyle = bg;
     ctx.beginPath(); ctx.moveTo(bx, H + 40 - camY * 0.3);
     ctx.lineTo(bx + Math.cos(a - spread) * len, H + Math.sin(a - spread) * len);
@@ -162,7 +224,11 @@ export function drawSky(ctx, camX, camY, viewW, li, time, bolt = 0) {
     const y = -(LH - H) + 30 - camY * L.k * 1.2;
     for (let x = off; x < viewW; x += 1400) {
       ctx.drawImage(L.img, x, y);
-      if (bolt > 0.2) continue;
+      const fade = 1 - i * 0.3;
+      if (atm.cool > 0.01) { ctx.globalAlpha = atm.cool * fade; ctx.drawImage(L.cool, x, y); }
+      if (atm.warm > 0.01) { ctx.globalAlpha = atm.warm * fade; ctx.drawImage(L.warm, x, y); }
+      ctx.globalAlpha = 1;
+      if (bolt > 0.2 || atm.sun > 0.7) continue;
       for (const [bx, by, ph] of L.img.beacons) {
         if (Math.sin(time * 2.4 + ph * 9) > 0.55) { ctx.fillStyle = '#ff3b4f'; ctx.fillRect(x + bx - 1.5, y + by - 1.5, 3, 3); glow(ctx, x + bx, y + by, 9, '255,59,79', 0.35); }
       }
@@ -540,31 +606,36 @@ export function drawHelicopter(ctx, b, camX, escapeX, time, lift = 0) {
 const MOTES = Array.from({ length: 50 }, (_, i) => { const r = mulberry(i * 13 + 1); return [r() * 1000, r() * H, r() * TAU, 0.6 + r()]; });
 const DROPS = Array.from({ length: 130 }, (_, i) => { const r = mulberry(i * 29 + 7); return [r() * 1100, r() * (H + 60), 0.6 + r() * 0.6]; });
 
-export function drawWeather(ctx, camX, viewW, li, time) {
-  const kind = THEMES[li].weather;
-  if (kind === 'rain') {
-    ctx.strokeStyle = 'rgba(210,190,255,0.32)'; ctx.lineWidth = 1.2;
+export function drawWeather(ctx, camX, viewW, li, time, atm = atmosphere(timeOfDay(li, 0.3))) {
+  if (atm.rain > 0.02) {
+    ctx.strokeStyle = `rgba(210,190,255,${0.32 * Math.min(1, atm.rain * 1.4)})`; ctx.lineWidth = 1.2;
     ctx.beginPath();
-    for (const [x0, y0, s] of DROPS) {
+    const n = Math.round(DROPS.length * Math.min(1, atm.rain));
+    for (let d = 0; d < n; d++) {
+      const [x0, y0, s] = DROPS[d];
       const y = (y0 + time * 900 * s) % (H + 60) - 30;
       let x = (x0 - camX * 0.4 * s - time * 260 * s) % 1100; if (x < 0) x += 1100;
       if (x > viewW) continue;
       ctx.moveTo(x, y); ctx.lineTo(x - 6 * s, y + 18 * s);
     }
     ctx.stroke();
-  } else if (kind === 'fog') {
+  }
+  if (atm.fog > 0.02) {
+    ctx.globalAlpha = Math.min(1, atm.fog);
     for (let k = 0; k < 3; k++) {
       let x = (k * 520 - camX * 0.6 - time * 18) % 1560; if (x < -520) x += 1560;
       const g = ctx.createRadialGradient(x + 260, H - 60, 10, x + 260, H - 60, 300);
       g.addColorStop(0, 'rgba(160,210,255,0.10)'); g.addColorStop(1, 'rgba(160,210,255,0)');
       ctx.fillStyle = g; ctx.fillRect(x - 60, H - 360, 640, 420);
     }
-  } else {
+    ctx.globalAlpha = 1;
+  }
+  if (atm.dust > 0.05) {
     for (const [x0, y0, ph, s] of MOTES) {
       let x = (x0 - camX * 0.5 * s - time * 12) % 1000; if (x < 0) x += 1000;
       if (x > viewW) continue;
       const y = y0 + Math.sin(time * 0.8 + ph) * 14;
-      ctx.fillStyle = `rgba(255,200,140,${0.18 + 0.15 * Math.sin(time * 2 + ph)})`;
+      ctx.fillStyle = `rgba(255,200,140,${(0.18 + 0.15 * Math.sin(time * 2 + ph)) * atm.dust})`;
       ctx.fillRect(x, y, 1.6 * s, 1.6 * s);
     }
   }
@@ -592,6 +663,17 @@ export function drawForeground(ctx, camX, viewW, time) {
       ctx.globalAlpha = 1;
     }
   }
+}
+
+// Colour grade for the time of day, laid over the finished scene (characters included).
+export function drawLightGrade(ctx, W, atm) {
+  const [r, g, b, a] = atm.light;
+  if (a < 0.01) return;
+  ctx.save();
+  ctx.globalCompositeOperation = atm.sun > 0.5 || atm.T < 0.1 ? 'soft-light' : 'multiply';
+  ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${a})`;
+  ctx.fillRect(0, 0, W, H);
+  ctx.restore();
 }
 
 export function drawVignette(ctx, W, strength = 0.5) {
